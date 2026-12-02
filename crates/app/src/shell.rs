@@ -952,6 +952,10 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// Whether the clipboard has files, virtual ones included (format check only, clipboard not opened). UI thread safe.
     fn clipboard_has_files(&self) -> bool;
 
+    /// Linux's current mount snapshot: local disk, network share, or neither (including an
+    /// unknown mount). Safe on the UI thread; never reads the files being considered for preview.
+    #[cfg(target_os = "linux")]
+    fn cached_media_local(&self, path: &Path) -> Option<bool>;
     /// Whether the path is on a local disk: internal, USB stick, SD card or RAM disk, but not a
     /// network or optical drive (thumbnails, folder sizes and cloud status are local only). Background thread.
     fn is_local_disk(&self, path: &Path) -> bool;

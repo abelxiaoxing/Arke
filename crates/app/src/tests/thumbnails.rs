@@ -397,9 +397,15 @@ fn base64(bytes: &[u8]) -> String {
 /// icon from then on. Windows is never asked for their thumbnails.
 #[gpui::test]
 fn design_files_show_the_thumbnail_they_carry(cx: &mut TestAppContext) {
+    let folder = if cfg!(windows) {
+        "C:/art365"
+    } else {
+        "/art365"
+    };
+    let root = Path::new(folder);
     let fs = FakeFs::new();
     fs.insert_dir(
-        r"C:\art365",
+        root,
         vec![
             file("logo.ai", 100),
             file("plain.ai", 100),
@@ -407,27 +413,24 @@ fn design_files_show_the_thumbnail_they_carry(cx: &mut TestAppContext) {
         ],
     );
     let jpeg = jpeg_bytes(160, 90);
-    fs.set_content(r"C:\art365\poster.psd", psd_with_thumbnail(&jpeg));
+    fs.set_content(root.join("poster.psd"), psd_with_thumbnail(&jpeg));
     let xmp = format!(
         "%PDF-1.6\n<x:xmpmeta><xmpGImg:format>JPEG</xmpGImg:format><xmpGImg:image>{}</xmpGImg:image></x:xmpmeta>",
         base64(&jpeg)
     );
-    fs.set_content(r"C:\art365\logo.ai", xmp.into_bytes());
-    fs.set_content(r"C:\art365\plain.ai", b"%PDF-1.6\nno metadata".to_vec());
+    fs.set_content(root.join("logo.ai"), xmp.into_bytes());
+    fs.set_content(root.join("plain.ai"), b"%PDF-1.6\nno metadata".to_vec());
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\art365");
-    wait_until(cx, &view, "load", loaded(r"C:\art365"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), folder);
+    wait_until(cx, &view, "load", loaded(folder));
 
     cx.simulate_keystrokes("ctrl-shift-2");
     let expected = vec![
-        (PathBuf::from(r"C:\art365\logo.ai"), MediaKind::Thumbnail),
-        (PathBuf::from(r"C:\art365\poster.psd"), MediaKind::Thumbnail),
+        (root.join("logo.ai"), MediaKind::Thumbnail),
+        (root.join("poster.psd"), MediaKind::Thumbnail),
     ];
     let px = view.update(cx, |v, _| v.thumbnail_px());
-    let plain_key = || {
-        MediaKey::sized(Path::new(r"C:\art365"), &file("plain.ai", 100), Some(px))
-            .map(|key| key.path)
-    };
+    let plain_key = || MediaKey::sized(root, &file("plain.ai", 100), Some(px)).map(|key| key.path);
     let deadline = Instant::now() + Duration::from_secs(20);
     while loaded_media(&view, cx) != expected || plain_key() != Some(PathBuf::from("*.ai")) {
         assert!(
@@ -454,9 +457,15 @@ fn design_files_show_the_thumbnail_they_carry(cx: &mut TestAppContext) {
 /// icon (#449). Neither wears the play mark videos get in the icons view (#481).
 #[gpui::test]
 fn songs_show_their_cover_and_videos_a_play_mark(cx: &mut TestAppContext) {
+    let folder = if cfg!(windows) {
+        "C:/music449"
+    } else {
+        "/music449"
+    };
+    let root = Path::new(folder);
     let fs = FakeFs::new();
     fs.insert_dir(
-        r"C:\music449",
+        root,
         vec![
             file("broken.flac", 100),
             file("song.mp3", 100),
@@ -464,20 +473,20 @@ fn songs_show_their_cover_and_videos_a_play_mark(cx: &mut TestAppContext) {
         ],
     );
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\music449");
-    wait_until(cx, &view, "load", loaded(r"C:\music449"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), folder);
+    wait_until(cx, &view, "load", loaded(folder));
 
     cx.simulate_keystrokes("ctrl-shift-1");
     let expected = vec![
-        (PathBuf::from(r"C:\music449\song.mp3"), MediaKind::Video),
-        (PathBuf::from(r"C:\music449\trip.mp4"), MediaKind::Video),
+        (root.join("song.mp3"), MediaKind::Video),
+        (root.join("trip.mp4"), MediaKind::Video),
     ];
     let deadline = Instant::now() + Duration::from_secs(20);
     while loaded_media(&view, cx) != expected
         || !shell
             .video_thumbs
             .lock()
-            .contains(&PathBuf::from(r"C:\music449\broken.flac"))
+            .contains(&root.join("broken.flac"))
     {
         assert!(Instant::now() < deadline, "{:?}", loaded_media(&view, cx));
         cx.update(|window, _| window.refresh());

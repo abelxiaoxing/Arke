@@ -99,16 +99,31 @@ fn place(mount: &Mount) -> Place {
     }
 }
 
-// Refreshed by the places worker. Hovering a drop target must never stat the source or read
-// mountinfo on the UI thread. Unknown mounts copy; the user can explicitly request a move.
-static DRAG_MOUNTS: parking_lot::RwLock<Vec<(PathBuf, bool)>> =
+// Published by the places worker, deepest mount first. Rendering and drag hover do no I/O.
+static MOUNTS: parking_lot::RwLock<Vec<(PathBuf, MountKind)>> =
     parking_lot::RwLock::new(Vec::new());
 
-pub(crate) fn same_drag_mount(sources: &[PathBuf], dest: &Path) -> bool {
-    same_mount(&DRAG_MOUNTS.read(), sources, dest)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MountKind {
+    Local,
+    Remote,
+    Optical,
+    Other,
 }
 
-fn same_mount(mounts: &[(PathBuf, bool)], sources: &[PathBuf], dest: &Path) -> bool {
+fn media_local(mounts: &[(PathBuf, MountKind)], path: &Path) -> Option<bool> {
+    match mounts.iter().find(|(point, _)| path.starts_with(point))?.1 {
+        MountKind::Local => Some(true),
+        MountKind::Remote => Some(false),
+        MountKind::Optical | MountKind::Other => None,
+    }
+}
+
+pub(crate) fn same_drag_mount(sources: &[PathBuf], dest: &Path) -> bool {
+    same_mount(&MOUNTS.read(), sources, dest)
+}
+
+fn same_mount(mounts: &[(PathBuf, MountKind)], sources: &[PathBuf], dest: &Path) -> bool {
     let index = |path: &Path| mounts.iter().position(|(point, _)| path.starts_with(point));
     index(dest).is_some_and(|target| sources.iter().all(|p| index(p) == Some(target)))
 }
@@ -119,9 +134,20 @@ fn same_mount(mounts: &[(PathBuf, bool)], sources: &[PathBuf], dest: &Path) -> b
 fn drives() -> Vec<Place> {
     let mut places = Vec::new();
     let mounts = mounts::mounts().unwrap_or_default();
-    *DRAG_MOUNTS.write() = mounts
+    *MOUNTS.write() = mounts
         .iter()
-        .map(|m| (m.point.clone(), m.is_optical()))
+        .map(|mount| {
+            let kind = if mount.is_network() {
+                MountKind::Remote
+            } else if mount.is_optical() {
+                MountKind::Optical
+            } else if mount.is_local_disk() {
+                MountKind::Local
+            } else {
+                MountKind::Other
+            };
+            (mount.point.clone(), kind)
+        })
         .collect();
     for mount in mounts::drives_from(mounts) {
         if let Some(shares) = virtual_shares(&mount) {
@@ -498,10 +524,10 @@ impl Shell for LinuxShell {
     }
 
     fn is_optical(&self, root: &Path) -> bool {
-        DRAG_MOUNTS
+        MOUNTS
             .read()
             .iter()
-            .any(|(point, optical)| *optical && point == root)
+            .any(|(point, kind)| *kind == MountKind::Optical && point == root)
     }
 
     fn disc_media(&self, root: &Path) -> crate::shell::DiscMedia {
@@ -519,6 +545,10 @@ impl Shell for LinuxShell {
     ) -> Result<Option<arke_core::media_info::MediaDetails>, ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::thumb_host::media_details(path).map_err(|e| ShellError::Host(e.to_string()))
+    }
+
+    fn cached_media_local(&self, path: &Path) -> Option<bool> {
+        media_local(&MOUNTS.read(), &real(path))
     }
 
     fn is_local_disk(&self, path: &Path) -> bool {
@@ -875,8 +905,8 @@ mod tests {
     #[test]
     fn an_internal_drag_moves_only_within_one_known_mount() {
         let mounts = [
-            (PathBuf::from("/mnt/disk/usb"), false),
-            (PathBuf::from("/mnt/disk"), false),
+            (PathBuf::from("/mnt/disk/usb"), MountKind::Local),
+            (PathBuf::from("/mnt/disk"), MountKind::Local),
         ];
         let same = [PathBuf::from("/mnt/disk/a"), PathBuf::from("/mnt/disk/b")];
         assert!(same_mount(&mounts, &same, Path::new("/mnt/disk/sub")));
@@ -891,6 +921,25 @@ mod tests {
             &["/other/a".into()],
             Path::new("/other/b")
         ));
+    }
+
+    #[test]
+    fn previews_use_the_deepest_mount_without_reading_discs_or_unknown_paths() {
+        let mounts = [
+            ("/mnt/share/dvd".into(), MountKind::Optical),
+            ("/mnt/share".into(), MountKind::Remote),
+            ("/mnt".into(), MountKind::Local),
+        ];
+        assert_eq!(media_local(&mounts, Path::new("/mnt/photo")), Some(true));
+        assert_eq!(
+            media_local(&mounts, Path::new("/mnt/share/photo")),
+            Some(false)
+        );
+        assert_eq!(
+            media_local(&mounts, Path::new("/mnt/share/dvd/photo")),
+            None
+        );
+        assert_eq!(media_local(&mounts, Path::new("/unknown")), None);
     }
 
     /// Today shows the time of day, yesterday too (and says so), a date in another year the

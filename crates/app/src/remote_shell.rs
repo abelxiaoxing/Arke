@@ -1222,6 +1222,10 @@ impl Shell for RemoteShell {
     fn clipboard_has_files(&self) -> bool {
         self.inner.clipboard_has_files()
     }
+    #[cfg(target_os = "linux")]
+    fn cached_media_local(&self, path: &Path) -> Option<bool> {
+        self.inner.cached_media_local(path)
+    }
     fn is_local_disk(&self, path: &Path) -> bool {
         remote(path).is_none() && self.inner.is_local_disk(path)
     }

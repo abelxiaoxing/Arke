@@ -994,12 +994,17 @@ impl Shell for FakeShell {
             || self.virtual_clipboard.lock().is_some()
     }
 
+    #[cfg(target_os = "linux")]
+    fn cached_media_local(&self, path: &Path) -> Option<bool> {
+        path.is_absolute().then_some(true)
+    }
+
     fn is_local_disk(&self, path: &Path) -> bool {
         assert!(
             !arke_core::fs::is_ui_thread(),
             "is_local_disk called on the UI thread"
         );
-        path.starts_with(r"C:\")
+        path.starts_with(r"C:\") || cfg!(unix) && path.is_absolute()
     }
 
     fn is_fixed_disk(&self, path: &Path) -> bool {
