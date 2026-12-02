@@ -667,47 +667,51 @@ fn wait_for_no_mark(cx: &mut VisualTestContext) {
     }
 }
 
-/// Files dragged in from Explorer are not favorites. Dropped on the edge of a tile they are moved
-/// into its folder as on its middle: after the check that follows the drop, or at once when the
-/// hover check has already shown there is no folder among them.
+/// Linux file offers negotiate COPY. Explorer moves a same-drive drop by default.
+fn external_file_op(from: &str, to: &str) -> FileOp {
+    let sources = vec![p(from)];
+    let dest = p(to);
+    if cfg!(target_os = "linux") {
+        FileOp::Copy { sources, dest }
+    } else {
+        FileOp::Move { sources, dest }
+    }
+}
+
+/// A file dropped on a tile edge goes into its folder, not into favorites, both before and
+/// after the hover check has established that the offer contains no folders.
 #[gpui::test]
 fn files_from_explorer_dropped_on_a_tile_edge_go_into_it(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\f", vec![file("x.txt", 1), file("y.txt", 1)]);
-    for dir in [r"C:\a", r"C:\b", r"C:\c"] {
+    fs.insert_dir("C:/f", vec![file("x.txt", 1), file("y.txt", 1)]);
+    for dir in ["C:/a", "C:/b", "C:/c"] {
         fs.insert_many(dir, 1);
     }
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\f");
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), "C:/f");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "f", loaded(r"C:\f"));
+    wait_until(cx, &view, "f", loaded("C:/f"));
     with_settings(cx, |s| {
-        s.favorites = Some(vec![p(r"C:\a"), p(r"C:\b"), p(r"C:\c")]);
+        s.favorites = Some(vec![p("C:/a"), p("C:/b"), p("C:/c")]);
     });
 
     // Let go on the edge without waiting for the hover check.
     let edge = left_edge(cx, "tile-slot-1");
-    explorer_drag(cx, &[r"C:\f\x.txt"], edge);
+    explorer_drag(cx, &["C:/f/x.txt"], edge);
     cx.simulate_event(FileDropEvent::Submit {
         position: edge + point(px(1.), px(0.)),
     });
-    wait_shell_in(cx, "move", || !shell.ops().is_empty());
-    assert_eq!(
-        shell.ops()[0],
-        FileOp::Move {
-            sources: vec![p(r"C:\f\x.txt")],
-            dest: p(r"C:\b"),
-        }
-    );
+    wait_shell_in(cx, "file drop", || !shell.ops().is_empty());
+    assert_eq!(shell.ops()[0], external_file_op("C:/f/x.txt", "C:/b"));
     assert_eq!(
         favorites(cx),
-        Some(vec![p(r"C:\a"), p(r"C:\b"), p(r"C:\c")]),
+        Some(vec![p("C:/a"), p("C:/b"), p("C:/c")]),
         "files are not added"
     );
 
     // The same once checked: no mark, and the whole tile takes them.
     let edge = left_edge(cx, "tile-slot-2");
-    explorer_drag(cx, &[r"C:\f\y.txt"], edge);
+    explorer_drag(cx, &["C:/f/y.txt"], edge);
     wait_for_no_mark(cx);
     assert!(
         cx.debug_bounds("tile-add-favorite").is_none(),
@@ -716,14 +720,8 @@ fn files_from_explorer_dropped_on_a_tile_edge_go_into_it(cx: &mut TestAppContext
     cx.simulate_event(FileDropEvent::Submit {
         position: edge + point(px(1.), px(0.)),
     });
-    wait_shell_in(cx, "second move", || shell.ops().len() > 1);
-    assert_eq!(
-        shell.ops()[1],
-        FileOp::Move {
-            sources: vec![p(r"C:\f\y.txt")],
-            dest: p(r"C:\c"),
-        }
-    );
+    wait_shell_in(cx, "second file drop", || shell.ops().len() > 1);
+    assert_eq!(shell.ops()[1], external_file_op("C:/f/y.txt", "C:/c"));
     assert_eq!(favorites(cx).map(|f| f.len()), Some(3));
 }
 
@@ -731,36 +729,30 @@ fn files_from_explorer_dropped_on_a_tile_edge_go_into_it(cx: &mut TestAppContext
 #[gpui::test]
 fn files_from_explorer_dropped_on_a_pinned_row_edge_go_into_it(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\f", vec![file("x.txt", 1)]);
-    for dir in [r"C:\a", r"C:\p"] {
+    fs.insert_dir("C:/f", vec![file("x.txt", 1)]);
+    for dir in ["C:/a", "C:/p"] {
         fs.insert_many(dir, 1);
     }
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\f");
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), "C:/f");
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "f", loaded(r"C:\f"));
+    wait_until(cx, &view, "f", loaded("C:/f"));
     with_settings(cx, |s| {
-        s.favorites = Some(vec![p(r"C:\a")]);
-        s.pinned = vec![p(r"C:\p")];
+        s.favorites = Some(vec![p("C:/a")]);
+        s.pinned = vec![p("C:/p")];
     });
 
     let row = cx.debug_bounds("pin-row-0").expect("the pinned row");
     let top = point(row.center().x, row.top() + px(2.));
-    explorer_drag(cx, &[r"C:\f\x.txt"], top);
+    explorer_drag(cx, &["C:/f/x.txt"], top);
     wait_for_no_mark(cx);
     cx.simulate_event(FileDropEvent::Submit {
         position: top + point(px(1.), px(0.)),
     });
-    wait_shell_in(cx, "move", || !shell.ops().is_empty());
-    assert_eq!(
-        shell.ops()[0],
-        FileOp::Move {
-            sources: vec![p(r"C:\f\x.txt")],
-            dest: p(r"C:\p"),
-        }
-    );
+    wait_shell_in(cx, "file drop", || !shell.ops().is_empty());
+    assert_eq!(shell.ops()[0], external_file_op("C:/f/x.txt", "C:/p"));
     let pinned = cx.update(|_, cx| SettingsStore::global(cx).read(cx).settings.pinned.clone());
-    assert_eq!(pinned, [p(r"C:\p")]);
+    assert_eq!(pinned, [p("C:/p")]);
 }
 
 /// Folders from Explorer keep their insertion mark after the check, alone or among files: the

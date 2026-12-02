@@ -76,7 +76,7 @@ mod view;
 mod viewopts;
 
 pub(crate) use dnd::{
-    DragPreview, DraggedFiles, DraggingOutside, PendingDragOut, RightDrag, ShelfDrag, accepts_drop,
+    DraggedFiles, DraggingOutside, PendingDragOut, RightDrag, ShelfDrag, accepts_drop,
     clear_drop_hover, drop_external_into, drop_into, end_list_drag, hold_temp_drop,
     list_drag_ended, new_drop_folder, report_drop_target, report_external_target, stop_drag,
 };
@@ -84,10 +84,10 @@ pub(crate) use dnd::{
 pub(crate) use dnd::{ListDragStart, drop_hover_for_test};
 pub(crate) use icons::IconSize;
 pub(crate) use layout::{SharedPreview, shared_preview};
-pub(crate) use menu::{app_name, open_with_list, pin_is_submenu};
+pub(crate) use menu::{OpenWithApp, app_name, open_with_list, pin_is_submenu, reveal_label_key};
 #[cfg(test)]
 pub(crate) use preview::PreviewBody;
-#[cfg(test)]
+#[cfg(all(windows, test))]
 pub(crate) use preview::VideoShown;
 #[cfg(test)]
 pub(crate) use preview::{Saved, saved_since, take_built_rows_for_test};
@@ -142,6 +142,7 @@ actions!(
         ShowProperties,
         OpenLocation,
         GoUp,
+        GoHome,
         GoBack,
         GoForward,
         Refresh,
@@ -238,6 +239,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", FocusComputerSearch, root),
         KeyBinding::new("alt-s", ToggleSearchMode, root),
         KeyBinding::new("ctrl-h", ToggleHidden, root),
+        // Explorer, GNOME Files and Dolphin alike: Alt+Home is the home folder.
+        KeyBinding::new("alt-home", GoHome, root),
         KeyBinding::new("ctrl-shift-c", CopyAsPath, root),
         KeyBinding::new("ctrl-shift-a", AddToShelf, root),
     ]);
@@ -3160,10 +3163,11 @@ impl Explorer {
     fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
         // Quick Look seeks a video back and turns a PDF's pages first; otherwise the Details tree
         // collapses.
-        if self.video_seek_by(-preview::SEEK_STEP, cx)
-            || self.turn_pdf_page(preview::PageTurn::Prev, cx)
-            || self.tree_left(cx)
-        {
+        #[cfg(windows)]
+        if self.video_seek_by(-preview::SEEK_STEP, cx) {
+            return;
+        }
+        if self.turn_pdf_page(preview::PageTurn::Prev, cx) || self.tree_left(cx) {
             return;
         }
         if self.grid_active() {
@@ -3175,10 +3179,11 @@ impl Explorer {
     }
 
     fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
-        if self.video_seek_by(preview::SEEK_STEP, cx)
-            || self.turn_pdf_page(preview::PageTurn::Next, cx)
-            || self.tree_right(cx)
-        {
+        #[cfg(windows)]
+        if self.video_seek_by(preview::SEEK_STEP, cx) {
+            return;
+        }
+        if self.turn_pdf_page(preview::PageTurn::Next, cx) || self.tree_right(cx) {
             return;
         }
         if self.grid_active() {
@@ -3279,7 +3284,12 @@ impl Explorer {
         let show_hidden = settings.show_hidden;
         // Hidden rules (dotfiles, protected system files) live in core; set them and check whether
         // they changed.
-        arke_core::entry::set_hidden_rules(settings.hide_dotfiles, settings.show_protected);
+        arke_core::entry::set_hidden_rules(
+            settings.hide_dotfiles | cfg!(not(windows)),
+            settings.show_protected,
+        );
+        #[cfg(target_os = "linux")]
+        crate::platform::linux::file_ops::set_verify(settings.verify_copies);
         let rules = arke_core::entry::hidden_rules_version();
         // Showing hidden items applies to all tabs (global, like Explorer).
         if show_hidden != self.display.show_hidden || rules != self.display.hidden_rules {
@@ -3457,6 +3467,7 @@ impl Explorer {
             return;
         }
         // A video in fullscreen leaves fullscreen first, as players do; Esc again closes Quick Look.
+        #[cfg(windows)]
         if self.video_leave_fullscreen(cx) {
             return;
         }
@@ -3891,6 +3902,7 @@ impl Explorer {
         }
         // K plays or pauses the video Quick Look plays (Space closes Quick Look, as ever).
         // F switches it to fullscreen and back.
+        #[cfg(windows)]
         if (text.eq_ignore_ascii_case("k") && self.video_toggle_play(cx))
             || (text.eq_ignore_ascii_case("f") && self.video_toggle_fullscreen(cx))
         {

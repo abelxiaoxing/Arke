@@ -20,7 +20,7 @@ use super::Workspace;
 use super::sidebar::{SidebarAction, section_menu, tooltip_text};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
-use crate::explorer::{DragPreview, DraggedFiles, ShelfDrag, kind_icon};
+use crate::explorer::{DraggedFiles, ShelfDrag, kind_icon};
 use crate::settings::SidebarSection;
 use crate::shelf::{ShelfItem, ShelfStore};
 use crate::theme;
@@ -141,7 +141,12 @@ impl Workspace {
     )]
     pub(super) fn render_shelf(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let held = ShelfStore::global(cx).read(cx).shelf().clone();
-        let present: Vec<PathBuf> = held.present();
+        let present: Vec<_> = held
+            .items()
+            .iter()
+            .filter(|i| !i.missing)
+            .map(|i| (i.path.clone(), i.is_dir))
+            .collect();
         let open = self.sidebar_ui.shelf_open;
         let menu = self.shelf_menu(cx);
         let source = self.active_view().downgrade();
@@ -259,7 +264,7 @@ impl Workspace {
                 }
                 // Windows doesn't say which are folders; the recheck finds out. Files a source
                 // extracted to the temp folder for this drop are gone once it returns.
-                let (paths, _) = crate::explorer::hold_temp_drop(paths.paths().to_vec());
+                let (paths, _) = crate::explorer::hold_temp_drop(paths.paths());
                 let items = paths.into_iter().map(|p| (p, false)).collect();
                 this.add_to_shelf_from_drop(items, cx);
             }));
@@ -273,13 +278,10 @@ impl Workspace {
                         [one] => item_kind(one),
                         _ => FileKind::Other,
                     },
-                    paths: Arc::new(present),
+                    items: Arc::new(present),
                 }),
             };
-            header = header.on_drag(dragged, |dragged, grab, _, cx| {
-                let preview = DragPreview::start(dragged, grab, cx);
-                cx.new(|_| preview)
-            });
+            header = dragged.attach(header);
         }
         let mut out = vec![header.into_any_element()];
         if !open {
@@ -452,15 +454,11 @@ impl Workspace {
             source: source.clone(),
             ix: 0,
             shelf: Some(ShelfDrag {
-                paths: Arc::new(vec![path]),
+                items: Arc::new(vec![(path, item.is_dir)]),
                 kind: item_kind(item),
             }),
         };
-        row.on_drag(dragged, |dragged, grab, _, cx| {
-            let preview = DragPreview::start(dragged, grab, cx);
-            cx.new(|_| preview)
-        })
-        .into_any_element()
+        dragged.attach(row).into_any_element()
     }
 
     /// "Copy here", "Move here" and "Clear" under the items: small ghost buttons with icons in

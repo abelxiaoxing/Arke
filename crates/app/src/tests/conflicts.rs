@@ -35,12 +35,20 @@ fn placed(source: &str, folder: &str, landing: Landing) -> Placed {
     }
 }
 
+fn deep_name() -> String {
+    Path::new("Docs")
+        .join("sub")
+        .join("deep.txt")
+        .display()
+        .to_string()
+}
+
 /// `C:\src` with a file that is free in `C:\dst`, one that meets a file, a folder that merges (a
 /// file two levels down meets one, another is free) and a file that meets a folder.
 fn two_folders() -> Arc<FakeFs> {
     let fs = FakeFs::new();
     fs.insert_dir(
-        r"C:\src",
+        "C:/src",
         vec![
             dated("a.txt", 5, 2_000),
             dated("b.txt", 1, 1_000),
@@ -49,35 +57,35 @@ fn two_folders() -> Arc<FakeFs> {
         ],
     );
     fs.insert_dir(
-        r"C:\src\Docs",
+        "C:/src/Docs",
         vec![
             dated("new.txt", 1, 1_000),
             Entry::new("sub", EntryKind::Dir, 0, None, 0),
         ],
     );
-    fs.insert_dir(r"C:\src\Docs\sub", vec![dated("deep.txt", 9, 3_000)]);
+    fs.insert_dir("C:/src/Docs/sub", vec![dated("deep.txt", 9, 3_000)]);
     fs.insert_dir(
-        r"C:\dst",
+        "C:/dst",
         vec![
             dated("a.txt", 4, 1_000),
-            Entry::new("docs", EntryKind::Dir, 0, None, 0),
+            Entry::new("Docs", EntryKind::Dir, 0, None, 0),
             Entry::new("Report", EntryKind::Dir, 0, None, 0),
         ],
     );
     fs.insert_dir(
-        r"C:\dst\docs",
-        vec![Entry::new("Sub", EntryKind::Dir, 0, None, 0)],
+        "C:/dst/Docs",
+        vec![Entry::new("sub", EntryKind::Dir, 0, None, 0)],
     );
-    fs.insert_dir(r"C:\dst\docs\Sub", vec![dated("deep.txt", 8, 1_000)]);
+    fs.insert_dir("C:/dst/Docs/sub", vec![dated("deep.txt", 8, 1_000)]);
     fs
 }
 
 fn everything() -> Vec<PathBuf> {
     [
-        r"C:\src\a.txt",
-        r"C:\src\b.txt",
-        r"C:\src\Docs",
-        r"C:\src\Report",
+        "C:/src/a.txt",
+        "C:/src/b.txt",
+        "C:/src/Docs",
+        "C:/src/Report",
     ]
     .map(PathBuf::from)
     .to_vec()
@@ -93,17 +101,17 @@ fn everything() -> Vec<PathBuf> {
 fn each_rows_choice_reaches_the_engine(cx: &mut TestAppContext) {
     let fs = two_folders();
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\src");
-    wait_until(cx, &view, "load", loaded(r"C:\src"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/src");
+    wait_until(cx, &view, "load", loaded("C:/src"));
     view.update(cx, |v, cx| {
-        v.run_transfer(everything(), PathBuf::from(r"C:\dst"), false, cx);
+        v.run_transfer(everything(), PathBuf::from("C:/dst"), false, cx);
     });
     wait_until(cx, &view, "asks", |v| v.conflict_rows().is_some());
     assert_eq!(
         rows(&view, cx),
         [
             ("a.txt".to_owned(), true, Choice::KeepBoth),
-            (r"Docs\sub\deep.txt".to_owned(), true, Choice::KeepBoth),
+            (deep_name(), true, Choice::KeepBoth),
             ("Report".to_owned(), false, Choice::KeepBoth),
         ]
     );
@@ -121,7 +129,7 @@ fn each_rows_choice_reaches_the_engine(cx: &mut TestAppContext) {
         rows(&view, cx),
         [
             ("a.txt".to_owned(), true, Choice::Replace),
-            (r"Docs\sub\deep.txt".to_owned(), true, Choice::Replace),
+            (deep_name(), true, Choice::Replace),
             ("Report".to_owned(), false, Choice::KeepBoth),
         ],
         "Left from Skip is Replace; Report has no Replace"
@@ -133,12 +141,12 @@ fn each_rows_choice_reaches_the_engine(cx: &mut TestAppContext) {
     assert_eq!(
         op.items,
         [
-            placed(r"C:\src\a.txt", r"C:\dst", Landing::Replaces),
-            placed(r"C:\src\b.txt", r"C:\dst", Landing::Free),
-            placed(r"C:\src\Docs\new.txt", r"C:\dst\docs", Landing::Free),
+            placed("C:/src/a.txt", "C:/dst", Landing::Replaces),
+            placed("C:/src/b.txt", "C:/dst", Landing::Free),
+            placed("C:/src/Docs/new.txt", "C:/dst/Docs", Landing::Free),
             placed(
-                r"C:\src\Docs\sub\deep.txt",
-                r"C:\dst\docs\Sub",
+                "C:/src/Docs/sub/deep.txt",
+                "C:/dst/Docs/sub",
                 Landing::Renamed("deep (2).txt".into())
             ),
         ]
@@ -146,7 +154,7 @@ fn each_rows_choice_reaches_the_engine(cx: &mut TestAppContext) {
     assert_eq!(
         op.replaced,
         [Seen {
-            path: PathBuf::from(r"C:\dst\a.txt"),
+            path: PathBuf::from("C:/dst/a.txt"),
             size: 4,
             modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000)),
         }],
@@ -156,7 +164,7 @@ fn each_rows_choice_reaches_the_engine(cx: &mut TestAppContext) {
         op.op,
         FileOp::Copy {
             sources: everything()[..3].to_vec(),
-            dest: PathBuf::from(r"C:\dst"),
+            dest: PathBuf::from("C:/dst"),
         },
         "Report was skipped"
     );
@@ -176,8 +184,8 @@ fn apply_to_all_and_escape_runs_nothing(cx: &mut TestAppContext) {
         },
         1,
     ));
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\dst");
-    wait_until(cx, &view, "load", loaded(r"C:\dst"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/dst");
+    wait_until(cx, &view, "load", loaded("C:/dst"));
     cx.simulate_keystrokes("ctrl-v");
     wait_until(cx, &view, "asks", |v| v.conflict_rows().is_some());
     let choices = |view: &Entity<Explorer>, cx: &mut VisualTestContext| -> Vec<Choice> {
@@ -210,21 +218,26 @@ fn apply_to_all_and_escape_runs_nothing(cx: &mut TestAppContext) {
 fn own_folder_copies_keep_both_and_moves_do_nothing(cx: &mut TestAppContext) {
     let fs = two_folders();
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\src");
-    wait_until(cx, &view, "load", loaded(r"C:\src"));
-    let a = PathBuf::from(r"C:\src\a.txt");
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/src");
+    wait_until(cx, &view, "load", loaded("C:/src"));
+    let a = PathBuf::from("C:/src/a.txt");
     view.update(cx, |v, cx| {
-        v.run_transfer(vec![a.clone()], PathBuf::from(r"C:\src"), false, cx);
+        v.run_transfer(vec![a.clone()], PathBuf::from("C:/src"), false, cx);
     });
     wait_until(cx, &view, "copied", |v| v.running.count() == 0);
     assert!(!asking(&view, cx));
     let [op] = settled(&shell).try_into().unwrap();
     assert_eq!(
         op.items,
-        [placed(r"C:\src\a.txt", r"C:\src", Landing::Duplicate)]
+        [placed("C:/src/a.txt", "C:/src", Landing::Duplicate)]
     );
     view.update(cx, |v, cx| {
-        v.run_transfer(vec![a], PathBuf::from(r"C:\SRC"), true, cx);
+        v.run_transfer(
+            vec![a],
+            PathBuf::from(if cfg!(windows) { "C:/SRC" } else { "C:/src" }),
+            true,
+            cx,
+        );
     });
     wait_until(cx, &view, "moved", |v| v.running.count() == 0);
     assert!(!asking(&view, cx));
@@ -240,22 +253,22 @@ fn thousands_of_conflicts_draw_only_what_is_in_view(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
     let names: Vec<String> = (0..COUNT).map(|i| format!("f{i:04}.txt")).collect();
     fs.insert_dir(
-        r"C:\many",
+        "C:/many",
         names.iter().map(|n| dated(n, 1, 1_000)).collect::<Vec<_>>(),
     );
     fs.insert_dir(
-        r"C:\to",
+        "C:/to",
         names.iter().map(|n| dated(n, 2, 2_000)).collect::<Vec<_>>(),
     );
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\many");
-    wait_until(cx, &view, "load", loaded(r"C:\many"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/many");
+    wait_until(cx, &view, "load", loaded("C:/many"));
     let sources: Vec<PathBuf> = names
         .iter()
-        .map(|n| PathBuf::from(r"C:\many").join(n))
+        .map(|n| PathBuf::from("C:/many").join(n))
         .collect();
     view.update(cx, |v, cx| {
-        v.run_transfer(sources, PathBuf::from(r"C:\to"), false, cx);
+        v.run_transfer(sources, PathBuf::from("C:/to"), false, cx);
     });
     wait_until(cx, &view, "asks", |v| v.conflict_rows().is_some());
     cx.run_until_parked();
@@ -289,21 +302,18 @@ fn thousands_of_conflicts_draw_only_what_is_in_view(cx: &mut TestAppContext) {
 fn a_merging_move_asks_inside_and_empties_its_folders(cx: &mut TestAppContext) {
     let fs = two_folders();
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\src");
-    wait_until(cx, &view, "load", loaded(r"C:\src"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/src");
+    wait_until(cx, &view, "load", loaded("C:/src"));
     view.update(cx, |v, cx| {
         v.run_transfer(
-            vec![PathBuf::from(r"C:\src\Docs")],
-            PathBuf::from(r"C:\dst"),
+            vec![PathBuf::from("C:/src/Docs")],
+            PathBuf::from("C:/dst"),
             true,
             cx,
         );
     });
     wait_until(cx, &view, "asks", |v| v.conflict_rows().is_some());
-    assert_eq!(
-        rows(&view, cx),
-        [(r"Docs\sub\deep.txt".to_owned(), true, Choice::KeepBoth)]
-    );
+    assert_eq!(rows(&view, cx), [(deep_name(), true, Choice::KeepBoth)]);
     cx.simulate_keystrokes("2 enter");
     wait_until(cx, &view, "runs", |v| v.running.count() == 0);
     let [op] = settled(&shell).try_into().unwrap();
@@ -311,17 +321,17 @@ fn a_merging_move_asks_inside_and_empties_its_folders(cx: &mut TestAppContext) {
     assert_eq!(
         op.emptied,
         [
-            PathBuf::from(r"C:\src\Docs\sub"),
-            PathBuf::from(r"C:\src\Docs")
+            PathBuf::from("C:/src/Docs/sub"),
+            PathBuf::from("C:/src/Docs")
         ]
     );
     assert_eq!(
         op.items,
         [
-            placed(r"C:\src\Docs\new.txt", r"C:\dst\docs", Landing::Free),
+            placed("C:/src/Docs/new.txt", "C:/dst/Docs", Landing::Free),
             placed(
-                r"C:\src\Docs\sub\deep.txt",
-                r"C:\dst\docs\Sub",
+                "C:/src/Docs/sub/deep.txt",
+                "C:/dst/Docs/sub",
                 Landing::Replaces
             ),
         ]
@@ -333,10 +343,10 @@ fn a_merging_move_asks_inside_and_empties_its_folders(cx: &mut TestAppContext) {
 fn cancelling_the_job_closes_its_question(cx: &mut TestAppContext) {
     let fs = two_folders();
     let shell = Arc::new(FakeShell::default());
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\src");
-    wait_until(cx, &view, "load", loaded(r"C:\src"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/src");
+    wait_until(cx, &view, "load", loaded("C:/src"));
     view.update(cx, |v, cx| {
-        v.run_transfer(everything(), PathBuf::from(r"C:\dst"), false, cx);
+        v.run_transfer(everything(), PathBuf::from("C:/dst"), false, cx);
     });
     wait_until(cx, &view, "asks", |v| v.conflict_rows().is_some());
     let progress = cx.update(|_, cx| Arc::clone(&OpCenter::jobs(cx).last().unwrap().progress));
@@ -358,14 +368,14 @@ fn a_large_conflicting_paste_asks_once_and_applies_to_all(cx: &mut TestAppContex
     let fs = FakeFs::new();
     let names: Vec<String> = (0..FILES).map(|i| format!("IMG_{i:04}.jpg")).collect();
     let pics = || Entry::new("Pics", EntryKind::Dir, 0, None, 0);
-    fs.insert_dir(r"C:\src", vec![pics()]);
+    fs.insert_dir("C:/src", vec![pics()]);
     fs.insert_dir(
-        r"C:\src\Pics",
+        "C:/src/Pics",
         names.iter().map(|n| dated(n, 2, 2_000)).collect::<Vec<_>>(),
     );
-    fs.insert_dir(r"C:\dst", vec![pics()]);
+    fs.insert_dir("C:/dst", vec![pics()]);
     fs.insert_dir(
-        r"C:\dst\Pics",
+        "C:/dst/Pics",
         names[..TAKEN]
             .iter()
             .map(|n| dated(n, 1, 1_000))
@@ -374,13 +384,13 @@ fn a_large_conflicting_paste_asks_once_and_applies_to_all(cx: &mut TestAppContex
     let shell = Arc::new(FakeShell::default());
     *shell.clipboard.lock() = Some((
         ClipboardFiles {
-            paths: vec![PathBuf::from(r"C:\src\Pics")],
+            paths: vec![PathBuf::from("C:/src/Pics")],
             cut: false,
         },
         1,
     ));
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\dst");
-    wait_until(cx, &view, "load", loaded(r"C:\dst"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/dst");
+    wait_until(cx, &view, "load", loaded("C:/dst"));
     let choices = |view: &Entity<Explorer>, cx: &mut VisualTestContext| -> Vec<Choice> {
         rows(view, cx).into_iter().map(|(_, _, c)| c).collect()
     };
@@ -389,7 +399,7 @@ fn a_large_conflicting_paste_asks_once_and_applies_to_all(cx: &mut TestAppContex
     wait_until(cx, &view, "asks", |v| v.conflict_rows().is_some());
     let asked = rows(&view, cx);
     assert_eq!(asked.len(), TAKEN, "every taken name, in one question");
-    assert_eq!(asked[0].0, r"Pics\IMG_0000.jpg");
+    assert_eq!(Path::new(&asked[0].0), Path::new("Pics/IMG_0000.jpg"));
     assert!(asked.iter().all(|(_, replaceable, _)| *replaceable));
     let replace_all = cx
         .debug_bounds("conflict-all-replace")
@@ -404,7 +414,7 @@ fn a_large_conflicting_paste_asks_once_and_applies_to_all(cx: &mut TestAppContex
     assert!(
         op.items
             .iter()
-            .all(|p| p.folder == Path::new(r"C:\dst\Pics")),
+            .all(|p| p.folder == Path::new("C:/dst/Pics")),
         "each file goes into the folder it merges with"
     );
     let replacing = op
@@ -440,19 +450,19 @@ fn a_large_conflicting_paste_asks_once_and_applies_to_all(cx: &mut TestAppContex
 fn a_question_from_a_tab_in_the_background_brings_it_forward(cx: &mut TestAppContext) {
     let fs = two_folders();
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\src");
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), "C:/src");
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &first, "load", loaded(r"C:\src"));
+    wait_until(cx, &first, "load", loaded("C:/src"));
     ws.update_in(cx, |ws, window, cx| {
         let at = ws.tab_views().count();
-        ws.open_tab(PathBuf::from(r"C:\dst"), at, true, window, cx);
+        ws.open_tab(PathBuf::from("C:/dst"), at, true, window, cx);
     });
     let second = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &second, "load", loaded(r"C:\dst"));
+    wait_until(cx, &second, "load", loaded("C:/dst"));
     assert_eq!(ws.update(cx, |ws, _| ws.active), 1);
 
     first.update(cx, |v, cx| {
-        v.run_transfer(everything(), PathBuf::from(r"C:\dst"), false, cx);
+        v.run_transfer(everything(), PathBuf::from("C:/dst"), false, cx);
     });
     wait_until(cx, &first, "asks", |v| v.conflict_rows().is_some());
     assert_eq!(

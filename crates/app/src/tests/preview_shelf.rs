@@ -427,7 +427,7 @@ fn shelf_collects_items_and_copies_or_moves_them(cx: &mut TestAppContext) {
         source: view.downgrade(),
         ix: 0,
         shelf: Some(ShelfDrag {
-            paths: Arc::new(vec![PathBuf::from(r"C:\one\a.txt")]),
+            items: Arc::new(vec![(PathBuf::from(r"C:\one\a.txt"), false)]),
             kind: FileKind::Text,
         }),
     };
