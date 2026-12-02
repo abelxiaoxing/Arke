@@ -114,6 +114,8 @@ pub(crate) enum MenuCommand {
     CopyRelativePath,
     NewFolder,
     NewTextFile,
+    /// Copy the regular file at this index in the Linux Templates folder.
+    NewTemplate(usize),
     /// Folder item: a new folder inside it.
     NewFolderIn,
     /// Folder item: a new file inside it, its whole name ready to type.
@@ -203,7 +205,13 @@ pub(crate) enum MenuCommand {
 /// An app listed under "Open with": one the user added in Settings › Context menu.
 pub(crate) struct OpenWithApp {
     pub(crate) name: String,
+    /// The desktop entry's id (Linux), to make it the default by.
+    #[cfg(target_os = "linux")]
+    pub(crate) id: Option<String>,
     pub(crate) exe: PathBuf,
+    /// The program's arguments. The desktop's applications (Linux) carry the file in them, as
+    /// their `Exec` line says; the user's own programs get the file as their one argument.
+    pub(crate) args: Vec<std::ffi::OsString>,
 }
 
 /// The apps listed under "Open with", in the order they were added.
@@ -213,7 +221,10 @@ pub(crate) fn open_with_list(settings: &crate::settings::Settings) -> Vec<OpenWi
         .iter()
         .map(|exe| OpenWithApp {
             name: app_name(exe),
+            #[cfg(target_os = "linux")]
+            id: None,
             exe: exe.clone(),
+            args: Vec::new(),
         })
         .collect()
 }
@@ -250,7 +261,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::ViewColumns => Icon::ViewColumns,
         C::RevealInExplorer => Icon::Explorer,
         C::TogglePin => Icon::Pin,
-        C::NewTextFile | C::NewFileIn => Icon::Plus,
+        C::NewTextFile | C::NewFileIn | C::NewTemplate(_) => Icon::Plus,
         C::Properties => Icon::Info,
         C::OpenWith(_) | C::ChooseApp => Icon::OpenWith,
         C::ImportSettings => Icon::Settings,
@@ -490,6 +501,16 @@ impl Label {
 }
 
 /// `text` as the row `name` of the `access.*` letters.
+/// The label key of "show in the file manager": Windows names its own there, Linux the desktop's
+/// (whichever it is).
+pub(crate) const fn reveal_label_key() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "menu.reveal_in_file_manager"
+    } else {
+        "menu.reveal_in_explorer"
+    }
+}
+
 fn lab(name: &'static str, text: impl Into<SharedString>) -> Label {
     Label {
         text: text.into(),
@@ -534,6 +555,11 @@ fn derive_access(letter: char, label: &str, skip: Option<&str>, after: bool) -> 
 /// The access key of row `name` with `label`, under `locale`'s `access.*` letter; `None` where it
 /// has none.
 fn access_in(locale: &str, name: &str, label: &str, skip: Option<&str>) -> Option<Access> {
+    // "Show in the file manager" (Linux) has no X for Explorer's key: its own letter.
+    let name = match (name, cfg!(target_os = "linux")) {
+        ("reveal", true) => "reveal_linux",
+        (other, _) => other,
+    };
     let key = format!("access.{name}");
     let letter = t!(key.as_str(), locale = locale).chars().next()?;
     letter
@@ -874,6 +900,8 @@ pub(crate) struct ContextMenu {
     focus: FocusHandle,
     /// Menu targets and whether each is a folder (empty means the folder background).
     targets: Vec<(PathBuf, bool)>,
+    /// Paths behind `NewTemplate` row indices; kept so a changed folder can't retarget a click.
+    templates: Vec<PathBuf>,
     /// "Show more options": Windows menu still held by the menu process.
     shell_session: Option<u64>,
     /// "Show more options" still loading: id of this request.
@@ -990,6 +1018,7 @@ impl ContextMenu {
             highlighted: None,
             focus,
             targets,
+            templates: Vec::new(),
             shell_session: None,
             shell_request: None,
             whole_partial: false,
@@ -1528,6 +1557,42 @@ fn outcome(
     })
 }
 
+/// Regular files in the user's XDG Templates folder, in stable name order. Directories and
+/// symlinks are not templates: only a regular file's own contents are copied.
+#[cfg(target_os = "linux")]
+fn template_files() -> Vec<PathBuf> {
+    arke_platform::linux::user_dirs::user_dir(arke_platform::linux::user_dirs::UserDir::Templates)
+        .map_or_else(Vec::new, |dir| templates_in(&dir))
+}
+
+#[cfg(target_os = "linux")]
+fn templates_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .collect();
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    files
+}
+
+fn template_menu_items(templates: &[PathBuf]) -> Vec<MenuEntry> {
+    templates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            Some(item(
+                path.file_name()?.to_string_lossy().into_owned(),
+                None,
+                MenuCommand::NewTemplate(index),
+            ))
+        })
+        .collect()
+}
+
 impl Explorer {
     // ───────────────────────── Opening and building the menu ─────────────────────────
 
@@ -1758,7 +1823,11 @@ impl Explorer {
                 crate::menu_order::ranks(&settings.menu_order),
             )
         };
-        let apps = open_with_list(&SettingsStore::global(cx).read(cx).settings);
+        let apps = self
+            .services
+            .shell
+            .open_with_apps(targets.first().map(|(path, _)| path.as_path()))
+            .unwrap_or_else(|| open_with_list(&SettingsStore::global(cx).read(cx).settings));
         let cloud = self.cloud_state(&targets);
         // A single folder can be added to or removed from whole-PC search (network: add, local:
         // exclude).
@@ -1773,7 +1842,22 @@ impl Explorer {
             }
             _ => None,
         };
-        let mut entries = self.build_menu(&targets, pinned, (undo, redo), &apps, net_search);
+        #[cfg(target_os = "linux")]
+        let templates = if targets.is_empty() && !self.on_remote() {
+            template_files()
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let templates = Vec::new();
+        let mut entries = self.build_menu(
+            &targets,
+            pinned,
+            (undo, redo),
+            &apps,
+            net_search,
+            &templates,
+        );
         if let Some(kept) = cloud {
             add_cloud_items(&mut entries, kept);
         }
@@ -1809,6 +1893,7 @@ impl Explorer {
             add_rows(&mut entries, self.dual_toggle_items());
         }
         let mut menu = ContextMenu::new(position, entries, cx.focus_handle(), targets);
+        menu.templates = templates;
         // Shift held, as File Explorer: the Windows menu includes commands registered to show
         // only then (#272).
         menu.extended = extended;
@@ -1982,22 +2067,25 @@ impl Explorer {
         (undo, redo): (Option<String>, Option<String>),
         apps: &[OpenWithApp],
         net_search: Option<bool>,
+        templates: &[PathBuf],
     ) -> Vec<MenuEntry> {
         use MenuCommand as C;
         if targets.is_empty() {
+            let mut new_items = vec![
+                item(
+                    lab("new_folder", t!("menu.new_folder")),
+                    Some("Ctrl+Shift+N"),
+                    C::NewFolder,
+                ),
+                item(
+                    lab("new_text", t!("menu.new_text_file")),
+                    None,
+                    C::NewTextFile,
+                ),
+            ];
+            new_items.extend(template_menu_items(templates));
             let mut entries = vec![
-                Self::new_submenu(vec![
-                    item(
-                        lab("new_folder", t!("menu.new_folder")),
-                        Some("Ctrl+Shift+N"),
-                        C::NewFolder,
-                    ),
-                    item(
-                        lab("new_text", t!("menu.new_text_file")),
-                        None,
-                        C::NewTextFile,
-                    ),
-                ]),
+                Self::new_submenu(new_items),
                 item_if(
                     self.services.shell.clipboard_has_files(),
                     lab("paste", t!("menu.paste")),
@@ -2261,7 +2349,7 @@ impl Explorer {
         });
         entries.extend([
             item(
-                lab("reveal", t!("menu.reveal_in_explorer")),
+                lab("reveal", t!(reveal_label_key())),
                 None,
                 C::RevealInExplorer,
             ),
@@ -2632,6 +2720,7 @@ impl Explorer {
         };
         window.focus(&self.list_focus, cx);
         let targets = menu.targets;
+        let templates = menu.templates;
         let pending_drop = self.pending_drop.take();
         match command {
             C::DropMove | C::DropCopy => {
@@ -2669,6 +2758,11 @@ impl Explorer {
             C::DeleteForever => self.delete_permanently(&DeletePermanently, window, cx),
             C::NewFolder => self.new_folder(&NewFolder, window, cx),
             C::NewTextFile => self.new_text_file(cx),
+            C::NewTemplate(index) => {
+                if let Some(template) = templates.get(index).cloned() {
+                    self.new_from_template(template, cx);
+                }
+            }
             C::NewFolderIn | C::NewFileIn => {
                 if let Some((path, true)) = targets.first() {
                     let kind = if command == C::NewFolderIn {
@@ -2730,16 +2824,24 @@ impl Explorer {
                 }
             }
             C::OpenWith(ix) => {
-                let app = open_with_list(&SettingsStore::global(cx).read(cx).settings)
+                let app = self
+                    .services
+                    .shell
+                    .open_with_apps(targets.first().map(|(path, _)| path.as_path()))
+                    .unwrap_or_else(|| open_with_list(&SettingsStore::global(cx).read(cx).settings))
                     .into_iter()
-                    .nth(ix)
-                    .map(|a| a.exe);
+                    .nth(ix);
                 if let (Some((path, _)), Some(app)) = (targets.first().cloned(), app) {
                     crate::explorer::spawn_thread("open-with", move || {
-                        if let Err(err) = std::process::Command::new(&app).arg(&path).spawn() {
+                        let mut command = std::process::Command::new(&app.exe);
+                        command.args(&app.args);
+                        if app.args.is_empty() {
+                            command.arg(&path);
+                        }
+                        if let Err(err) = command.spawn() {
                             log::warn!(
                                 "failed to use {} to open {}: {err}",
-                                app.display(),
+                                app.exe.display(),
                                 path.display()
                             );
                         }
@@ -5028,6 +5130,41 @@ mod compress_name_tests {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn only_regular_templates_become_named_new_items() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("z-last.txt"), "z").unwrap();
+        std::fs::write(temp.path().join("a-first.md"), "a").unwrap();
+        std::fs::create_dir(temp.path().join("folder")).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("a-first.md"), temp.path().join("link.txt"))
+            .unwrap();
+        let templates = templates_in(temp.path());
+        assert_eq!(
+            templates
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy())
+                .collect::<Vec<_>>(),
+            ["a-first.md", "z-last.txt"]
+        );
+        let entries = template_menu_items(&templates);
+        assert_eq!(entries.len(), 2);
+        for (index, entry) in entries.iter().enumerate() {
+            let MenuEntry::Item(row) = entry else {
+                panic!("a template is a plain row");
+            };
+            assert_eq!(row.command, MenuCommand::NewTemplate(index));
+            assert_eq!(
+                row.label.as_ref(),
+                templates[index].file_name().unwrap().to_string_lossy()
+            );
+        }
+    }
+}
+
 /// Access keys in Arke's own menus (#422).
 #[cfg(test)]
 mod access_tests {
@@ -5221,7 +5358,8 @@ mod access_tests {
     #[test]
     fn every_letter_of_a_western_language_is_in_its_label() {
         for locale in ["en", "de", "es", "pt-BR"] {
-            for pair in LABELS.split_whitespace() {
+            let labels = LABELS.replace("menu.reveal_in_explorer", reveal_label_key());
+            for pair in labels.split_whitespace() {
                 let (name, label_key) = pair.split_once('=').expect("name=key");
                 let Some(letter) = letter(locale, name) else {
                     continue;
@@ -5241,7 +5379,8 @@ mod access_tests {
     #[test]
     fn chinese_and_japanese_write_the_key_after_the_text() {
         for locale in ["zh-TW", "zh-CN", "ja"] {
-            for pair in LABELS.split_whitespace() {
+            let labels = LABELS.replace("menu.reveal_in_explorer", reveal_label_key());
+            for pair in labels.split_whitespace() {
                 let (name, label_key) = pair.split_once('=').expect("name=key");
                 let label = t!(label_key, locale = locale, name = "", dest = "", op = "");
                 let access = access_in(locale, name, &label, None).expect("a letter");

@@ -38,6 +38,14 @@ window.close:
   ja: ウィンドウを閉じる
 
 # ─── Sidebar
+sidebar.locations:
+  en: "Locations"
+  zh-TW: "位置"
+  zh-CN: "位置"
+  de: "Orte"
+  es: "Lugares"
+  pt-BR: "Locais"
+  ja: "場所"
 sidebar.this_pc:
   en: This PC
   zh-TW: 此電腦
@@ -3124,6 +3132,14 @@ settings.global_search_desc:
   es: Indexa los nombres de archivo de las unidades locales
   pt-BR: Indexa nomes de arquivos em unidades locais
   ja: ローカル ドライブのファイル名をインデックス化します
+settings.global_search_linux_desc:
+  en: Search local file names using the system's plocate database
+  zh-TW: 使用系統的 plocate 資料庫搜尋本機檔名
+  zh-CN: 使用系统的 plocate 数据库搜索本地文件名
+  de: Lokale Dateinamen in der plocate-Datenbank des Systems suchen
+  es: Buscar nombres de archivos locales en la base de datos plocate del sistema
+  pt-BR: Pesquisar nomes de arquivos locais no banco de dados plocate do sistema
+  ja: システムの plocate データベースでローカルのファイル名を検索します
 settings.files:
   en: "Files and folders"
   zh-TW: "檔案與資料夾"
@@ -3460,6 +3476,94 @@ settings.size_units_decimal:
   es: 1 KB = 1000 bytes
   pt-BR: 1 KB = 1000 bytes
   ja: 1 KB = 1000 バイト
+settings.desktop_icons:
+  en: Use the desktop theme for file and folder icons
+  zh-TW: 檔案和資料夾使用桌面主題圖示
+  zh-CN: 文件和文件夹使用桌面主题图标
+  de: Desktopsymbole für Dateien und Ordner verwenden
+  es: Usar el tema del escritorio para los iconos de archivos y carpetas
+  pt-BR: Usar o tema da área de trabalho para ícones de arquivos e pastas
+  ja: ファイルとフォルダーにデスクトップのアイコンを使う
+settings.autostart_linux:
+  en: Start when I sign in
+  zh-TW: 登入時啟動
+  zh-CN: 登录时启动
+  de: Bei der Anmeldung starten
+  es: Iniciar al iniciar sesión
+  pt-BR: Iniciar ao entrar na sessão
+  ja: ログイン時に起動する
+settings.resident_linux:
+  en: In resident mode (--resident or login startup). Without a tray host, the last window closes Arke.
+  zh-TW: 適用於常駐模式（--resident 或登入時啟動）。沒有系統匣時，關閉最後一個視窗即退出。
+  zh-CN: 适用于常驻模式（--resident 或登录时启动）。没有托盘时，关闭最后一个窗口即退出。
+  de: Im Hintergrundmodus (--resident oder Autostart). Ohne Systemleiste beendet das letzte Fenster Arke.
+  es: En modo residente (--resident o al iniciar sesión). Sin bandeja, cerrar la última ventana cierra Arke.
+  pt-BR: No modo residente (--resident ou ao iniciar a sessão). Sem bandeja, fechar a última janela encerra o Arke.
+  ja: 常駐モード（--resident またはログイン時起動）用。トレイがない場合は最後のウィンドウを閉じると終了します。
+linux_shortcut_open:
+  en: Open Arke
+  zh-TW: 開啟 Arke
+  zh-CN: 打开 Arke
+  de: Arke öffnen
+  es: Abrir Arke
+  pt-BR: Abrir o Arke
+  ja: Arke を開く
+settings.shortcut_linux:
+  en: Open Arke with a desktop shortcut
+  zh-TW: 以全域快速鍵開啟 Arke
+  zh-CN: 用全局快捷键打开 Arke
+  de: Arke per globalem Tastenkürzel öffnen
+  es: Abrir Arke con un atajo global
+  pt-BR: Abrir o Arke com um atalho global
+  ja: グローバルショートカットで Arke を開く
+settings.shortcut_resident:
+  en: Start Arke with --resident to request a shortcut from your desktop.
+  zh-TW: 用 --resident 啟動 Arke，向桌面要求快速鍵。
+  zh-CN: 用 --resident 启动 Arke，向桌面申请快捷键。
+  de: Arke mit --resident starten, um ein Tastenkürzel anzufordern.
+  es: Inicia Arke con --resident para solicitar un atajo al escritorio.
+  pt-BR: Inicie o Arke com --resident para solicitar um atalho.
+  ja: --resident で起動するとデスクトップにショートカットを要求します。
+settings.shortcut_pending:
+  en: Waiting for the desktop to grant a shortcut.
+  zh-TW: 等待桌面授予快速鍵。
+  zh-CN: 正在等待桌面授权快捷键。
+  de: Warten auf die Freigabe durch den Desktop.
+  es: Esperando la autorización del escritorio.
+  pt-BR: Aguardando autorização da área de trabalho.
+  ja: デスクトップの許可を待っています。
+settings.shortcut_active:
+  en: "Desktop shortcut: %{key}"
+  zh-TW: "桌面快速鍵：%{key}"
+  zh-CN: "桌面快捷键：%{key}"
+  de: "Tastenkürzel: %{key}"
+  es: "Atajo: %{key}"
+  pt-BR: "Atalho: %{key}"
+  ja: "ショートカット：%{key}"
+settings.shortcut_configure:
+  en: Assign a key in desktop settings. On Hyprland, use the ID ending in :open from hyprctl globalshortcuts.
+  zh-TW: 在桌面設定中指定按鍵。Hyprland 請使用 hyprctl globalshortcuts 列出的 :open 識別碼。
+  zh-CN: 在桌面设置中分配按键。Hyprland 请使用 hyprctl globalshortcuts 列出的以 :open 结尾的 ID。
+  de: Taste am Desktop zuweisen. Bei Hyprland die ID mit der Endung :open aus hyprctl globalshortcuts verwenden.
+  es: Asigna una tecla en el escritorio. En Hyprland usa el ID terminado en :open de hyprctl globalshortcuts.
+  pt-BR: Atribua uma tecla na área de trabalho. No Hyprland use o ID que termina em :open de hyprctl globalshortcuts.
+  ja: デスクトップ設定でキーを割り当てます。Hyprland では hyprctl globalshortcuts の :open で終わる ID を使います。
+settings.shortcut_refused:
+  en: No shortcut was granted. Turn this off and on to ask again.
+  zh-TW: 未取得快速鍵授權。關閉後再開啟可重新要求。
+  zh-CN: 未获快捷键授权。关闭再开启可重新申请。
+  de: Kein Kürzel freigegeben. Zum erneuten Anfordern aus- und einschalten.
+  es: No se concedió un atajo. Desactiva y activa la opción para volver a pedirlo.
+  pt-BR: Nenhum atalho foi autorizado. Desative e ative para solicitar novamente.
+  ja: 許可されませんでした。オフにしてからオンにすると再度要求します。
+settings.shortcut_unavailable:
+  en: No shortcut portal. Bind a key to the arke command in your desktop settings instead.
+  zh-TW: 無快速鍵入口。請在桌面設定中將按鍵繫結至 arke 指令。
+  zh-CN: 快捷键 portal 不可用。请在桌面设置中将按键绑定到 arke 命令。
+  de: Kein Kürzelportal verfügbar. Stattdessen eine Taste für den Befehl arke am Desktop festlegen.
+  es: Portal no disponible. Asigna una tecla al comando arke en los ajustes del escritorio.
+  pt-BR: Portal indisponível. Atribua uma tecla ao comando arke nas configurações da área de trabalho.
+  ja: ポータルを利用できません。デスクトップ設定で arke コマンドにキーを割り当ててください。
 settings.autostart:
   en: "Start when I sign in to Windows"
   zh-TW: "登入 Windows 時啟動"
@@ -3516,6 +3620,14 @@ settings.takeover_desc:
   es: Registra Arke como controlador de carpetas de esta cuenta de Windows, de modo que «Mostrar en carpeta» en otras aplicaciones también abra Arke. Desactívelo para deshacerlo
   pt-BR: "Registra o Arke como manipulador de pastas desta conta do Windows, para que \"Mostrar na pasta\" em outros aplicativos também abra o Arke. Desative para desfazer"
   ja: この Windows アカウントのフォルダー ハンドラーとして Arke を登録し、他のアプリの「フォルダーを開く」でも Arke を開きます。オフにすると元に戻ります
+settings.takeover_linux_desc:
+  en: "Makes Arke the default file manager of this account, as the desktop's own settings do, so folders other apps open show in Arke. Turn it off to undo it"
+  zh-TW: "將 Arke 設為這個帳戶的預設檔案管理器（與桌面自己的設定相同），其他程式開啟的資料夾會在 Arke 顯示，關閉即還原"
+  zh-CN: "将 Arke 设为这个账户的默认文件管理器（与桌面自己的设置相同），其他程序打开的文件夹会在 Arke 显示，关闭即还原"
+  de: "Macht Arke zum Standard-Dateimanager dieses Kontos, wie die Einstellungen des Desktops es täten, sodass Ordner aus anderen Apps in Arke öffnen. Zum Rückgängigmachen ausschalten"
+  es: "Hace de Arke el gestor de archivos predeterminado de esta cuenta, como lo haría la configuración del escritorio, para que las carpetas que abran otras apps se muestren en Arke. Desactívelo para deshacerlo"
+  pt-BR: "Torna o Arke o gerenciador de arquivos padrão desta conta, como as configurações da área de trabalho fariam, para que pastas abertas por outros apps apareçam no Arke. Desative para desfazer"
+  ja: "デスクトップの設定と同じ方法で、このアカウントの既定のファイル マネージャーを Arke にします。他のアプリが開くフォルダーも Arke で表示されます。オフにすると元に戻ります"
 settings.single_window:
   en: "Single window"
   zh-TW: "單一視窗"
@@ -3982,6 +4094,38 @@ col.attributes:
   es: Atributos
   pt-BR: Atributos
   ja: 属性
+col.permissions:
+  en: Permissions
+  zh-TW: 權限
+  zh-CN: 权限
+  de: Berechtigungen
+  es: Permisos
+  pt-BR: Permissões
+  ja: アクセス権
+props.owner:
+  en: Owner
+  zh-TW: 擁有者
+  zh-CN: 所有者
+  de: Eigentümer
+  es: Propietario
+  pt-BR: Proprietário
+  ja: 所有者
+props.group:
+  en: Group
+  zh-TW: 群組
+  zh-CN: 组
+  de: Gruppe
+  es: Grupo
+  pt-BR: Grupo
+  ja: グループ
+props.mime_type:
+  en: MIME type
+  zh-TW: MIME 類型
+  zh-CN: MIME 类型
+  de: MIME-Typ
+  es: Tipo MIME
+  pt-BR: Tipo MIME
+  ja: MIME タイプ
 col.link_target:
   en: Link target
   zh-TW: 連結目標
@@ -4362,6 +4506,14 @@ menu.open_in_explorer:
   es: Abrir en el Explorador de archivos de Windows
   pt-BR: Abrir no Explorador de Arquivos do Windows
   ja: Windows エクスプローラーで開く
+menu.reveal_in_file_manager:
+  en: "Show in the file manager"
+  zh-TW: "在檔案管理員中顯示"
+  zh-CN: "在文件管理器中显示"
+  de: "Im Dateimanager anzeigen"
+  es: "Mostrar en el gestor de archivos"
+  pt-BR: "Mostrar no gerenciador de arquivos"
+  ja: "ファイル マネージャーで表示"
 menu.reveal_in_explorer:
   en: Show in Windows File Explorer
   zh-TW: 在 Windows 檔案總管中顯示
@@ -6180,6 +6332,38 @@ error.open_blocked:
   es: "%{error} (el antivirus o la directiva de la empresa pueden estar bloqueándolo)"
   pt-BR: "%{error} (antivírus ou política da empresa pode estar bloqueando)"
   ja: "%{error}（ウイルス対策ソフトまたは会社のポリシーによりブロックされている可能性があります）"
+error.not_supported:
+  en: "This isn't available on this system yet"
+  zh-TW: 此功能尚未在此系統上提供
+  zh-CN: 此功能在此系统上尚不可用
+  de: Das ist auf diesem System noch nicht verfügbar
+  es: Todavía no está disponible en este sistema
+  pt-BR: Isso ainda não está disponível neste sistema
+  ja: このシステムではまだ利用できません
+error.no_default_app:
+  en: "No application is set as the default for this file type"
+  zh-TW: 沒有應用程式被設為此檔案類型的預設
+  zh-CN: 没有为此文件类型设置默认应用
+  de: Für diesen Dateityp ist keine Standardanwendung festgelegt
+  es: No hay ninguna aplicación predeterminada para este tipo de archivo
+  pt-BR: Nenhum aplicativo está definido como padrão para este tipo de arquivo
+  ja: この種類のファイルの既定のアプリケーションが設定されていません
+error.cant_open_with:
+  en: "Couldn't open with %{app}: %{error}"
+  zh-TW: 無法用 %{app} 開啟：%{error}
+  zh-CN: 无法用 %{app} 打开：%{error}
+  de: "Öffnen mit %{app} fehlgeschlagen: %{error}"
+  es: "No se pudo abrir con %{app}: %{error}"
+  pt-BR: "Não foi possível abrir com %{app}: %{error}"
+  ja: "%{app} で開けませんでした: %{error}"
+error.terminal:
+  en: "a terminal"
+  zh-TW: 終端機
+  zh-CN: 终端
+  de: ein Terminal
+  es: una terminal
+  pt-BR: um terminal
+  ja: ターミナル
 error.reveal_failed:
   en: "Couldn't open File Explorer: %{error}"
   zh-TW: 無法開啟檔案總管：%{error}
@@ -7697,6 +7881,38 @@ search.index_enable_tip:
   es: Indexar nombres de archivo de las unidades locales
   pt-BR: Indexar nomes de arquivos em unidades locais
   ja: ローカル ドライブのファイル名をインデックス化
+search.plocate_checking:
+  en: Checking the plocate index…
+  zh-TW: 正在檢查 plocate 索引…
+  zh-CN: 正在检查 plocate 索引…
+  de: plocate-Index wird geprüft…
+  es: Comprobando el índice de plocate…
+  pt-BR: Verificando o índice do plocate…
+  ja: plocate インデックスを確認しています…
+search.plocate_ready:
+  en: The system plocate index is ready
+  zh-TW: 系統的 plocate 索引已就緒
+  zh-CN: 系统的 plocate 索引已就绪
+  de: Der plocate-Index des Systems ist bereit
+  es: El índice de plocate del sistema está listo
+  pt-BR: O índice do plocate do sistema está pronto
+  ja: システムの plocate インデックスを利用できます
+search.plocate_unavailable:
+  en: The system plocate index is unavailable
+  zh-TW: 無法使用系統的 plocate 索引
+  zh-CN: 系统的 plocate 索引不可用
+  de: Der plocate-Index des Systems ist nicht verfügbar
+  es: El índice de plocate del sistema no está disponible
+  pt-BR: O índice do plocate do sistema está indisponível
+  ja: システムの plocate インデックスを利用できません
+search.plocate_hint:
+  en: Install plocate if needed and run sudo updatedb to create or refresh its database. Then turn “Search this PC” off and on again.
+  zh-TW: 如尚未安裝，請先安裝 plocate，再執行 sudo updatedb 建立或更新資料庫。然後關閉「搜尋整台電腦」再重新開啟。
+  zh-CN: 如尚未安装，请先安装 plocate，再运行 sudo updatedb 创建或更新数据库。然后关闭「搜索整台电脑」再重新开启。
+  de: Bei Bedarf plocate installieren und die Datenbank mit sudo updatedb erstellen oder aktualisieren. Danach „Diesen PC durchsuchen“ aus- und wieder einschalten.
+  es: Si es necesario, instala plocate y ejecuta sudo updatedb para crear o actualizar su base de datos. Luego desactiva y vuelve a activar «Buscar en este equipo».
+  pt-BR: Se necessário, instale o plocate e execute sudo updatedb para criar ou atualizar o banco de dados. Depois desative e reative “Pesquisar neste computador”.
+  ja: 必要に応じて plocate をインストールし、sudo updatedb を実行してデータベースを作成または更新してください。その後、「PC を検索」を一度オフにしてからオンにしてください。
 search.index_building:
   en: Indexing… %{count} found
   zh-TW: 建立索引中… 已找到 %{count} 項
@@ -9641,6 +9857,142 @@ onboarding.source_desc:
   es: "Arke puede funcionar como está acostumbrado. Puede cambiarlo todo más tarde en Configuración."
   pt-BR: "O Arke pode funcionar do jeito que você está acostumado. Tudo pode ser mudado depois em Configurações."
   ja: "使い慣れた動作に合わせられます。あとから [設定] ですべて変更できます。"
+prompt.password.reason:
+  en: "%{name} can only be changed as the administrator. Enter your password to continue. (%{count} items)"
+  zh-TW: "%{name} 只能以系統管理員身分變更。請輸入密碼以繼續。（%{count} 個項目）"
+  zh-CN: "%{name} 只能以管理员身份更改。请输入密码以继续。（%{count} 个项目）"
+  de: "%{name} lässt sich nur als Administrator ändern. Geben Sie zum Fortfahren Ihr Kennwort ein. (%{count} Elemente)"
+  es: "%{name} solo se puede cambiar como administrador. Introduzca su contraseña para continuar. (%{count} elementos)"
+  pt-BR: "%{name} só pode ser alterado como administrador. Digite sua senha para continuar. (%{count} itens)"
+  ja: "%{name} を変更できるのは管理者だけです。続行するにはパスワードを入力してください。（%{count} 項目）"
+prompt.password.wrong:
+  en: "That password was wrong. Try again."
+  zh-TW: "密碼錯誤，請再試一次。"
+  zh-CN: "密码错误，请再试一次。"
+  de: "Dieses Kennwort war falsch. Versuchen Sie es noch einmal."
+  es: "Esa contraseña no es correcta. Inténtelo de nuevo."
+  pt-BR: "Essa senha está errada. Tente novamente."
+  ja: "パスワードが違います。もう一度入力してください。"
+prompt.password.cancelled:
+  en: "The administrator password was not given."
+  zh-TW: "未提供系統管理員密碼。"
+  zh-CN: "未提供管理员密码。"
+  de: "Das Administratorkennwort wurde nicht eingegeben."
+  es: "No se introdujo la contraseña de administrador."
+  pt-BR: "A senha de administrador não foi fornecida."
+  ja: "管理者パスワードが入力されませんでした。"
+menu.scripts:
+  en: "Scripts"
+  zh-TW: "指令碼"
+  zh-CN: "脚本"
+  de: "Skripte"
+  es: "Scripts"
+  pt-BR: "Scripts"
+  ja: "スクリプト"
+prompt.choose_app.title:
+  en: "Open with"
+  zh-TW: "開啟方式"
+  zh-CN: "打开方式"
+  de: "Öffnen mit"
+  es: "Abrir con"
+  pt-BR: "Abrir com"
+  ja: "アプリケーションで開く"
+prompt.choose_app.body:
+  en: "Choose an application for %{name}."
+  zh-TW: "選擇用來開啟 %{name} 的應用程式。"
+  zh-CN: "选择用来打开 %{name} 的应用程序。"
+  de: "Wählen Sie eine Anwendung für %{name}."
+  es: "Elija una aplicación para %{name}."
+  pt-BR: "Escolha um aplicativo para %{name}."
+  ja: "%{name} を開くアプリケーションを選んでください。"
+prompt.choose_app.always:
+  en: "Always use this application for %{kind}"
+  zh-TW: "一律用此應用程式開啟 %{kind}"
+  zh-CN: "始终用此应用打开 %{kind}"
+  de: "Diese Anwendung immer für %{kind} verwenden"
+  es: "Usar siempre esta aplicación para %{kind}"
+  pt-BR: "Sempre usar este aplicativo para %{kind}"
+  ja: "%{kind} には常にこのアプリケーションを使う"
+prompt.conflict.title:
+  en: "Already there"
+  zh-TW: "已經存在"
+  zh-CN: "已经存在"
+  de: "Es gibt sie schon"
+  es: "Ya existe"
+  pt-BR: "Já existe"
+  ja: "すでにあります"
+prompt.conflict.body:
+  en: "%{target} is there already. Replace it with %{source}, or keep both?"
+  zh-TW: "%{target} 已經存在。要以其取代 %{source}，還是兩者都保留？"
+  zh-CN: "%{target} 已经存在。用 %{source} 替换它，还是两者都保留？"
+  de: "%{target} gibt es schon. Durch %{source} ersetzen oder beide behalten?"
+  es: "%{target} ya existe. ¿Reemplazarlo por %{source} o conservar ambos?"
+  pt-BR: "%{target} já existe. Substituir por %{source} ou manter ambos?"
+  ja: "%{target} はすでにあります。%{source} で置き換えるか、両方残しますか？"
+prompt.conflict.replace:
+  en: "Replace"
+  zh-TW: "取代"
+  zh-CN: "替换"
+  de: "Ersetzen"
+  es: "Reemplazar"
+  pt-BR: "Substituir"
+  ja: "置き換える"
+prompt.conflict.skip:
+  en: "Skip"
+  zh-TW: "略過"
+  zh-CN: "跳过"
+  de: "Überspringen"
+  es: "Omitir"
+  pt-BR: "Pular"
+  ja: "スキップ"
+prompt.conflict.keep_both:
+  en: "Keep both"
+  zh-TW: "兩者都保留"
+  zh-CN: "两者都保留"
+  de: "Beide behalten"
+  es: "Conservar ambos"
+  pt-BR: "Manter ambos"
+  ja: "両方残す"
+prompt.conflict.merge:
+  en: "Merge"
+  zh-TW: "合併"
+  zh-CN: "合并"
+  de: "Zusammenführen"
+  es: "Combinar"
+  pt-BR: "Mesclar"
+  ja: "統合"
+prompt.conflict.all:
+  en: "Do this for all conflicts"
+  zh-TW: "之後的衝突都比照辦理"
+  zh-CN: "之后的冲突都照此处理"
+  de: "Für alle Konflikte so"
+  es: "Hacerlo para todos los conflictos"
+  pt-BR: "Fazer isso para todos os conflitos"
+  ja: "今後の競合も同じにする"
+prompt.password.title:
+  en: "Administrator password"
+  zh-TW: "系統管理員密碼"
+  zh-CN: "管理员密码"
+  de: "Administratorkennwort"
+  es: "Contraseña de administrador"
+  pt-BR: "Senha de administrador"
+  ja: "管理者パスワード"
+prompt.password.ok:
+  en: "Continue"
+  zh-TW: "繼續"
+  zh-CN: "继续"
+  de: "Weiter"
+  es: "Continuar"
+  pt-BR: "Continuar"
+  ja: "続行"
+onboarding.from_linux_desktop:
+  en: "GNOME Files / Dolphin"
+  zh-TW: "GNOME 檔案 / Dolphin"
+  zh-CN: "GNOME 文件 / Dolphin"
+  de: "GNOME Dateien / Dolphin"
+  es: "Archivos de GNOME / Dolphin"
+  pt-BR: "Arquivos do GNOME / Dolphin"
+  ja: "GNOME ファイル / Dolphin"
 onboarding.from_explorer:
   en: "Windows File Explorer"
   zh-TW: "Windows 檔案總管"
@@ -11044,6 +11396,14 @@ access.copy_rel:
   es: "-"
   pt-BR: "H"
   ja: "V"
+access.reveal_linux:
+  en: "G"
+  zh-TW: "G"
+  zh-CN: "G"
+  de: "G"
+  es: "G"
+  pt-BR: "G"
+  ja: "G"
 access.reveal:
   en: "X"
   zh-TW: "X"

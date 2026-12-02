@@ -979,7 +979,15 @@ fn tab_brings_the_control_into_view(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(420.)));
     settings_at(cx, 1);
     let view = cx.update(|window, _| window.viewport_size());
-    let out = cx.debug_bounds("fast-copy").expect("the switch is drawn");
+    let (id, target) = if cfg!(windows) {
+        ("fast-copy", "Switch Fast copy")
+    } else {
+        (
+            "warn-extension",
+            "Switch Warn when changing a file extension",
+        )
+    };
+    let out = cx.debug_bounds(id).expect("the switch is drawn");
     assert!(
         out.bottom() > view.height,
         "it starts below the view: {out:?}"
@@ -989,23 +997,20 @@ fn tab_brings_the_control_into_view(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("tab");
         let at = focus_desc(&tree(cx)).unwrap_or_default();
         path.push(at.clone());
-        if at == "Switch Fast copy" {
+        if at == target {
             break;
         }
     }
-    assert_eq!(
-        path.last().map(String::as_str),
-        Some("Switch Fast copy"),
-        "{path:?}"
-    );
-    let now = cx.debug_bounds("fast-copy").expect("the switch is drawn");
+    assert_eq!(path.last().map(String::as_str), Some(target), "{path:?}");
+    let now = cx.debug_bounds(id).expect("the switch is drawn");
     assert!(
         now.top() >= gpui::px(0.) && now.bottom() <= view.height,
         "in view: {now:?} in {view:?}"
     );
 }
 
-/// Tab and Shift+Tab stay in the "Remove Arke" dialog over Settings (#322).
+/// A packaged Linux app has no in-app uninstaller. Where the removal dialog is offered, Tab
+/// and Shift+Tab stay inside it (#322).
 #[gpui::test]
 fn tab_stays_in_the_remove_dialog(cx: &mut TestAppContext) {
     let (_ws, cx) = window(cx);
@@ -1013,6 +1018,15 @@ fn tab_stays_in_the_remove_dialog(cx: &mut TestAppContext) {
     let t = tree(cx);
     cx.simulate_a11y_action(node_id(&t, "About"), gpui::AccessibleAction::Click);
     let t = tree(cx);
+    if !cfg!(windows) {
+        assert!(!nodes(&t).any(|node| label(node) == "Remove…"));
+        cx.simulate_a11y_action(node_id(&t, "Source code"), gpui::AccessibleAction::Click);
+        assert_eq!(
+            cx.update(|_, cx| crate::workspace::update_page::opened_urls_for_test(cx)),
+            [crate::build_info::SOURCE_URL]
+        );
+        return;
+    }
     cx.simulate_a11y_action(node_id(&t, "Remove…"), gpui::AccessibleAction::Click);
     let t = tree(cx);
     let dialog = nodes(&t)

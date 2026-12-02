@@ -178,7 +178,7 @@ pub(crate) const MENU_PREFS: &[MenuPref] = &[
         key: "reveal",
         switch_id: Some("menu-pref-reveal"),
         icon: Icon::Explorer,
-        label: &["menu.reveal_in_explorer"],
+        label: &[crate::explorer::reveal_label_key()],
         note: None,
     },
     MenuPref {
@@ -826,7 +826,11 @@ fn preview_rows(s: &Settings) -> Vec<Option<PreviewRow>> {
         row("shelf", Icon::Shelf, "menu.add_to_shelf"),
         row("copy_path", Icon::CopyPath, "menu.copy_path"),
         row("relative_path", Icon::CopyPath, "menu.copy_relative_path"),
-        row("reveal", Icon::Explorer, "menu.reveal_in_explorer"),
+        row(
+            "reveal",
+            Icon::Explorer,
+            crate::explorer::reveal_label_key(),
+        ),
         row("properties", Icon::Info, "menu.properties"),
         None,
         Some(PreviewRow {
@@ -989,12 +993,28 @@ mod tests {
         let menu = include_str!("../explorer/menu.rs");
         for pref in super::MENU_PREFS {
             assert!(!pref.label.is_empty(), "{}", pref.key);
-            for key in pref.label {
-                assert!(
-                    menu.contains(&format!("t!(\"{key}\"")),
-                    "{}: the menu has no row named {key}",
-                    pref.key
-                );
+            if pref.key == "reveal" {
+                // The context menu chooses this key for the current platform.
+                let expected = if cfg!(target_os = "linux") {
+                    "menu.reveal_in_file_manager"
+                } else {
+                    "menu.reveal_in_explorer"
+                };
+                assert_eq!(pref.label, &[expected]);
+                let preview = super::preview_rows(&crate::settings::Settings::default())
+                    .into_iter()
+                    .flatten()
+                    .find(|row| row.key == Some("reveal"))
+                    .expect("folder menu preview has a Reveal row");
+                assert_eq!(preview.text, rust_i18n::t!(expected));
+            } else {
+                for key in pref.label {
+                    assert!(
+                        menu.contains(&format!("t!(\"{key}\"")),
+                        "{}: the menu has no row named {key}",
+                        pref.key
+                    );
+                }
             }
             for locale in LOCALES {
                 let parts: Vec<String> = pref

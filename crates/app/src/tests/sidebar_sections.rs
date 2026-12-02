@@ -10,6 +10,15 @@ use gpui::{Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
 use super::*;
 use crate::settings::{Settings, SettingsStore, SidebarSection};
 
+/// The drives section's title: "This PC" on Windows, "Locations" on Linux.
+fn this_pc_title() -> String {
+    if cfg!(target_os = "linux") {
+        t!("sidebar.locations").into_owned()
+    } else {
+        t!("sidebar.this_pc").into_owned()
+    }
+}
+
 fn p(name: &str) -> PathBuf {
     PathBuf::from(r"C:\w").join(name)
 }
@@ -432,7 +441,7 @@ fn with_hide(hide: &str) -> Vec<String> {
         t!("home.title").into_owned(),
         t!("sidebar.favorites").into_owned(),
         t!("shelf.title").into_owned(),
-        t!("sidebar.this_pc").into_owned(),
+        this_pc_title(),
         t!("sidebar.network").into_owned(),
         "-".to_owned(),
         t!("sidebar.follow_folder").into_owned(),
@@ -461,7 +470,7 @@ fn sections_hide_from_their_heading_and_come_back(cx: &mut TestAppContext) {
     });
     refresh(cx);
     let hide = t!("sidebar.hide_section").into_owned();
-    let this_pc = t!("sidebar.this_pc").into_owned();
+    let this_pc = this_pc_title();
     let favorites = t!("sidebar.favorites").into_owned();
     let network = t!("sidebar.network").into_owned();
 
@@ -660,7 +669,7 @@ fn network_hides_and_comes_back(cx: &mut TestAppContext) {
 /// click (#465).
 fn heading_opens_the_sections_menu(cx: &mut TestAppContext, heading: &str) {
     let (ws, cx) = window(cx);
-    let this_pc = t!("sidebar.this_pc").into_owned();
+    let this_pc = this_pc_title();
     let network = t!("sidebar.network").into_owned();
     let at = bounds(cx, heading).center();
     right_click(cx, at);

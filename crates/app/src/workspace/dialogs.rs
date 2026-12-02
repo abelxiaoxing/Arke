@@ -12,6 +12,8 @@ use crate::archive_password::{ArchivePasswordDialog, ArchivePasswordEvent, Passw
 use crate::explorer::Explorer;
 use crate::net_dialog::{NetDialog, NetDialogEvent, NetDialogKind};
 use crate::settings::SettingsStore;
+#[cfg(target_os = "linux")]
+use crate::shell_prompts::{Answer, Prompt, ShellPromptDialog, ShellPromptEvent};
 
 /// The window's dialogs: the network dialog and the archive password dialog while they are open,
 /// and the archives waiting for theirs. Only this module opens and closes them; the window draws
@@ -25,6 +27,9 @@ pub(super) struct Dialogs {
     /// Further archives asking for their password while that dialog is open (several extracted
     /// at once, #407): asked one after another.
     password_waiting: Vec<(Entity<Explorer>, PasswordAsk)>,
+    /// What the Linux shell asks a background thread's question in (#conflicts, a password).
+    #[cfg(target_os = "linux")]
+    prompt: Option<PromptSlot>,
 }
 
 impl Dialogs {
@@ -39,6 +44,20 @@ impl Dialogs {
             .as_ref()
             .map(|slot| slot.dialog.clone())
     }
+
+    /// The shell's question (Linux), while it is open.
+    #[cfg(target_os = "linux")]
+    pub(super) fn prompt(&self) -> Option<Entity<ShellPromptDialog>> {
+        self.prompt.as_ref().map(|slot| slot.dialog.clone())
+    }
+}
+
+/// An open question of the shell, and the thread waiting for its answer.
+#[cfg(target_os = "linux")]
+struct PromptSlot {
+    dialog: Entity<ShellPromptDialog>,
+    reply: Option<flume::Sender<Answer>>,
+    _events: Subscription,
 }
 
 /// Open archive password dialog, and the pane and archive it extracts.
@@ -58,6 +77,44 @@ struct NetDialogSlot {
 }
 
 impl Workspace {
+    /// Asks the user what the Linux shell wants to know, in Arke's dialog; the answer goes to
+    /// the thread waiting on `reply`. While one is open, the next replaces nothing: the shell
+    /// asks one thing at a time.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_prompt(
+        &mut self,
+        prompt: Prompt,
+        reply: flume::Sender<Answer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = cx.new(|cx| ShellPromptDialog::new(prompt, window, cx));
+        let events = cx.subscribe_in(&dialog, window, Self::on_shell_prompt);
+        self.dialogs.prompt = Some(PromptSlot {
+            dialog,
+            reply: Some(reply),
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn on_shell_prompt(
+        &mut self,
+        _: &Entity<ShellPromptDialog>,
+        event: &ShellPromptEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ShellPromptEvent::Answered(answer) = event;
+        if let Some(mut slot) = self.dialogs.prompt.take()
+            && let Some(reply) = slot.reply.take()
+        {
+            let _ = reply.send(answer.clone());
+        }
+        cx.notify();
+    }
+
     /// Opens Arke's network login/connect dialog.
     pub(crate) fn open_net_dialog(
         &mut self,

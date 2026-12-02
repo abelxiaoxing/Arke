@@ -1163,6 +1163,11 @@ fn section_id(section: SidebarSection) -> (&'static str, SharedString) {
         SidebarSection::Home => ("open-home", t!("home.title")),
         // Kept from when the heading only labelled the pinned list.
         SidebarSection::Favorites => ("pin-list-label", t!("sidebar.favorites")),
+        // Linux has no "This PC": its file managers call the section of mounted file systems
+        // "Locations" (Dolphin) or "Other Locations" (GNOME Files).
+        SidebarSection::ThisPc if cfg!(target_os = "linux") => {
+            ("this-pc-header", t!("sidebar.locations"))
+        }
         SidebarSection::ThisPc => ("this-pc-header", t!("sidebar.this_pc")),
         SidebarSection::Network => ("network-header", t!("sidebar.network")),
         // The Shelf's row, not a heading; the name is what the menu of the empty space lists.

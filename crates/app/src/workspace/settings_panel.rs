@@ -1519,58 +1519,76 @@ impl Workspace {
             ),
         ]);
         search::page(FILES);
-        let files = vec![
-            card(
-                Icon::EyeOff,
-                t!("settings.show_hidden"),
-                None,
-                switch("show-hidden", s.show_hidden, |st| {
-                    st.show_hidden = !st.show_hidden;
+        let hidden = card(
+            Icon::EyeOff,
+            t!("settings.show_hidden"),
+            None,
+            switch("show-hidden", s.show_hidden, |st| {
+                st.show_hidden = !st.show_hidden;
+            }),
+        );
+        // Protected system files (Hidden + System) and the dot-prefix rule are Windows'
+        // ideas; on Linux a dot file is simply hidden.
+        #[cfg(windows)]
+        let protected = card(
+            Icon::EyeOff,
+            t!("settings.show_protected"),
+            Some(t!("settings.show_protected_desc")),
+            switch("show-protected", s.show_protected, |st| {
+                st.show_protected = !st.show_protected;
+            }),
+        );
+        #[cfg(windows)]
+        let dotfiles = card(
+            Icon::EyeOff,
+            t!("settings.hide_dotfiles"),
+            Some(t!("settings.hide_dotfiles_desc")),
+            switch("hide-dotfiles", s.hide_dotfiles, |st| {
+                st.hide_dotfiles = !st.hide_dotfiles;
+            }),
+        );
+        // One card: what the list shows of the selection, the check boxes and the item count
+        // with the selection's summary in the status row under the list (#528).
+        let selection = div()
+            .flex()
+            .flex_col()
+            .child(card(
+                Icon::Check,
+                t!("settings.checkboxes"),
+                Some(t!("settings.checkboxes_desc")),
+                switch("show-checkboxes", s.show_checkboxes, |st| {
+                    st.show_checkboxes = !st.show_checkboxes;
                 }),
-            ),
-            card(
-                Icon::EyeOff,
-                t!("settings.show_protected"),
-                Some(t!("settings.show_protected_desc")),
-                switch("show-protected", s.show_protected, |st| {
-                    st.show_protected = !st.show_protected;
+            ))
+            .child(sub_row(
+                t!("settings.status_chip"),
+                switch("status-chip", s.status_chip, |st| {
+                    st.status_chip = !st.status_chip;
                 }),
-            ),
-            card(
-                Icon::EyeOff,
-                t!("settings.hide_dotfiles"),
-                Some(t!("settings.hide_dotfiles_desc")),
-                switch("hide-dotfiles", s.hide_dotfiles, |st| {
-                    st.hide_dotfiles = !st.hide_dotfiles;
-                }),
-            ),
-            // One card: what the list shows of the selection, the check boxes and the item count
-            // with the selection's summary in the status row under the list (#528).
-            div()
-                .flex()
-                .flex_col()
-                .child(card(
-                    Icon::Check,
-                    t!("settings.checkboxes"),
-                    Some(t!("settings.checkboxes_desc")),
-                    switch("show-checkboxes", s.show_checkboxes, |st| {
-                        st.show_checkboxes = !st.show_checkboxes;
-                    }),
-                ))
-                .child(sub_row(
-                    t!("settings.status_chip"),
-                    switch("status-chip", s.status_chip, |st| {
-                        st.status_chip = !st.status_chip;
-                    }),
-                ))
-                .into_any_element(),
-            single_click_card(s),
+            ))
+            .into_any_element();
+        let single_click = single_click_card(s);
+        let shown = vec![
+            hidden,
+            #[cfg(windows)]
+            dotfiles,
+            #[cfg(windows)]
+            protected,
             card(
                 Icon::FileExt,
                 t!("settings.show_extensions"),
                 None,
                 switch("show-extensions", s.show_extensions, |st| {
                     st.show_extensions = !st.show_extensions;
+                }),
+            ),
+            #[cfg(target_os = "linux")]
+            card(
+                Icon::Folder,
+                t!("settings.desktop_icons"),
+                None,
+                switch("desktop-icons", s.desktop_icons, |st| {
+                    st.desktop_icons = !st.desktop_icons;
                 }),
             ),
             card(
@@ -1595,6 +1613,8 @@ impl Workspace {
                     st.folder_sizes = !st.folder_sizes;
                 }),
             ),
+        ];
+        let confirmations = vec![
             card(
                 Icon::Trash,
                 t!("settings.confirm_recycle"),
@@ -1611,6 +1631,10 @@ impl Workspace {
                     st.warn_extension_change = !st.warn_extension_change;
                 }),
             ),
+        ];
+        let behavior = vec![
+            single_click,
+            selection,
             card(
                 Icon::ArrowUp,
                 t!("settings.double_click_up"),
@@ -1649,7 +1673,9 @@ impl Workspace {
                     st.swipe_nav = !st.swipe_nav;
                 }),
             ),
-            // One card: the Recycle Bin, and under it copies, both done by Arke on local drives.
+            // One card, Windows only (both engines are Windows'): the Recycle Bin, and under it
+            // copies, both done by Arke on local drives.
+            #[cfg(windows)]
             div()
                 .flex()
                 .flex_col()
@@ -1793,8 +1819,15 @@ impl Workspace {
             folder_views_card(s, cx),
         ];
         search::page(STARTUP);
-        let mut startup = vec![
-            card(
+        // Build rows in settings-search order; the page displays the first three last.
+        #[cfg(windows)]
+        let portable = crate::paths::is_portable();
+        #[cfg(windows)]
+        let integration = |row| needs(!portable, row);
+        let mut startup = Vec::new();
+        #[cfg(windows)]
+        startup.extend([
+            integration(card(
                 Icon::WindowStart,
                 t!("settings.start_menu"),
                 Some(t!("settings.start_menu_desc")),
@@ -1802,15 +1835,15 @@ impl Workspace {
                     st.start_menu = !st.start_menu;
                     st.start_menu_offered = true;
                 }),
-            ),
-            card(
+            )),
+            integration(card(
                 Icon::Bolt,
                 t!("settings.autostart"),
                 Some(t!("settings.autostart_desc")),
                 switch("autostart", s.autostart, |st| {
                     st.autostart = !st.autostart;
                 }),
-            ),
+            )),
             card(
                 Icon::Tray,
                 t!("settings.tray"),
@@ -1819,23 +1852,68 @@ impl Workspace {
                     st.tray_icon = !st.tray_icon;
                 }),
             ),
-            card(
-                Icon::WindowStart,
-                t!("settings.start"),
-                None,
-                choice(
-                    "start",
-                    &[
-                        (StartLocation::HomePage, t!("home.title")),
-                        (StartLocation::Home, t!("settings.start_home")),
-                        (StartLocation::LastFolder, t!("settings.start_last")),
-                        (StartLocation::LastSession, t!("settings.start_session")),
-                    ],
-                    s.start_location,
-                    |st, v| st.start_location = v,
-                    ui,
-                ),
+        ]);
+        startup.push(card(
+            Icon::WindowStart,
+            t!("settings.start"),
+            None,
+            choice(
+                "start",
+                &[
+                    (StartLocation::HomePage, t!("home.title")),
+                    (StartLocation::Home, t!("settings.start_home")),
+                    (StartLocation::LastFolder, t!("settings.start_last")),
+                    (StartLocation::LastSession, t!("settings.start_session")),
+                ],
+                s.start_location,
+                |st, v| st.start_location = v,
+                ui,
             ),
+        ));
+        // Linux: the default file manager is set the way the desktop's own settings do it
+        // (`mimeapps.list` and a `arke.desktop` of the user's), no resident process needed.
+        #[cfg(target_os = "linux")]
+        startup.push(card(
+            Icon::Folder,
+            t!("settings.takeover"),
+            Some(t!("settings.takeover_linux_desc")),
+            switch("takeover", s.open_folders_in_arke, |st| {
+                st.open_folders_in_arke = !st.open_folders_in_arke;
+            }),
+        ));
+        #[cfg(target_os = "linux")]
+        startup.extend([
+            card(
+                Icon::Bolt,
+                t!("settings.autostart_linux"),
+                Some(t!("settings.autostart_desc")),
+                switch("autostart", s.autostart, |st| st.autostart = !st.autostart),
+            ),
+            card(
+                Icon::Tray,
+                t!("settings.tray"),
+                Some(t!("settings.resident_linux")),
+                switch("tray-icon", s.tray_icon, |st| st.tray_icon = !st.tray_icon),
+            ),
+            card(
+                Icon::Power,
+                t!("settings.keep_running"),
+                Some(t!("settings.resident_linux")),
+                switch("keep-running", s.keep_running, |st| {
+                    st.keep_running = !st.keep_running;
+                }),
+            ),
+            card(
+                Icon::Explorer,
+                t!("settings.shortcut_linux"),
+                Some(shortcut_description(cx)),
+                switch("desktop-shortcut", s.win_e_opens_arke, |st| {
+                    st.win_e_opens_arke = !st.win_e_opens_arke;
+                }),
+            ),
+        ]);
+        #[cfg(windows)]
+        startup.extend([
             card(
                 Icon::Power,
                 t!("settings.keep_running"),
@@ -1848,7 +1926,7 @@ impl Workspace {
                     }
                 }),
             ),
-            card(
+            integration(card(
                 Icon::Folder,
                 t!("settings.takeover"),
                 Some(t!("settings.takeover_desc")),
@@ -1858,8 +1936,8 @@ impl Workspace {
                         st.keep_running = true;
                     }
                 }),
-            ),
-            card(
+            )),
+            integration(card(
                 Icon::Explorer,
                 t!("settings.win_e"),
                 Some(t!("settings.win_e_desc")),
@@ -1871,40 +1949,28 @@ impl Workspace {
                         st.keep_running = true;
                     }
                 }),
-            ),
-            card(
-                Icon::TabOpen,
-                t!("settings.single_window"),
-                Some(t!("settings.single_window_desc")),
-                switch("single-window", s.single_window, |st| {
-                    st.single_window = !st.single_window;
-                }),
-            ),
-        ];
-        // Portable mode writes nothing outside its folder: what would is off (#345).
-        let portable = crate::paths::is_portable();
-        if portable {
-            startup = startup
-                .into_iter()
-                .enumerate()
-                .map(|(ix, row)| {
-                    if [0, 1, 5, 6].contains(&ix) {
-                        needs(false, row)
-                    } else {
-                        row
-                    }
-                })
-                .collect();
-        }
+            )),
+        ]);
+        startup.push(card(
+            Icon::TabOpen,
+            t!("settings.single_window"),
+            Some(t!("settings.single_window_desc")),
+            switch("single-window", s.single_window, |st| {
+                st.single_window = !st.single_window;
+            }),
+        ));
         // The installer made its own Start menu shortcut; Arke's would only duplicate it.
+        #[cfg(windows)]
         if crate::update::installed_by_setup() {
             startup.remove(0);
             search::forget(&t!("settings.start_menu"));
         }
-        let mut startup_order = vec![3, 4, 5, 6, 7, 0, 1, 2];
+        #[cfg(any(windows, target_os = "linux"))]
+        startup.rotate_left(3);
+        #[cfg(windows)]
         if portable {
-            startup_order.insert(0, startup.len());
-            startup.push(
+            startup.insert(
+                0,
                 div()
                     .px(theme::s_16())
                     .py(theme::s_8())
@@ -1998,8 +2064,8 @@ impl Workspace {
             ),
         ];
         // A portable copy has nothing to uninstall: deleting its folder removes it (#345).
+        #[cfg(windows)]
         if !portable {
-            #[cfg(windows)]
             about.push(super::uninstall_page::uninstall_card(cx));
         }
         // Theme and colors first (material is Windows 11 only); the last five are layout.
@@ -2011,17 +2077,11 @@ impl Workspace {
             group(Some(t!("settings.group_layout")), layout),
         ];
         search::page(FILES);
-        let mut files = regroup(
-            files,
-            &[
-                (Some(t!("settings.group_show")), &[0, 2, 1, 5, 6, 7, 8]),
-                (
-                    Some(t!("settings.group_behavior")),
-                    &[4, 3, 11, 12, 13, 14, 15],
-                ),
-                (Some(t!("settings.group_confirm")), &[9, 10]),
-            ],
-        );
+        let mut files = vec![
+            group(Some(t!("settings.group_show")), shown),
+            group(Some(t!("settings.group_behavior")), behavior),
+            group(Some(t!("settings.group_confirm")), confirmations),
+        ];
         let copy_focused = page.copy_input.focus_handle(cx).is_focused(window);
         files.push(group(
             Some(t!("settings.group_file_ops")),
@@ -2037,7 +2097,7 @@ impl Workspace {
             ],
         );
         search::page(STARTUP);
-        let startup = regroup(startup, &[(None, &startup_order[..])]);
+        let startup = vec![group(None, startup)];
         search::page(ABOUT);
         let about = vec![about_header(), group(None, about)];
         search::page(CONTEXT_MENU);
@@ -2379,8 +2439,8 @@ fn about_link(
         .into_any_element()
 }
 
-/// "Licenses": writes the embedded third-party notices and license texts to `%LOCALAPPDATA%\Arke`
-/// as a `.txt`, which every PC can open (Notepad by default), and opens it. On a background thread.
+/// Writes the embedded third-party notices and license texts to Arke's local folder and opens
+/// the text file with its default program, on a background thread.
 fn open_licenses() {
     crate::explorer::spawn_thread("open-licenses", || {
         let Some(dir) = crate::paths::local_dir() else {
@@ -2390,12 +2450,7 @@ fn open_licenses() {
         let written = std::fs::create_dir_all(&dir)
             .and_then(|()| std::fs::write(&path, crate::build_info::licenses_text()));
         match written {
-            Ok(()) => {
-                let _ = std::process::Command::new("rundll32.exe")
-                    .arg("url.dll,FileProtocolHandler")
-                    .arg(&path)
-                    .spawn();
-            }
+            Ok(()) => crate::platform::open_path(&path),
             Err(err) => log::warn!("writing {}: {err}", path.display()),
         }
     });
@@ -2520,6 +2575,19 @@ pub(super) fn group_with(
                 .children(rows),
         )
         .into_any_element()
+}
+
+#[cfg(target_os = "linux")]
+fn shortcut_description(cx: &gpui::App) -> Cow<'static, str> {
+    use crate::platform::linux::shortcuts::{self, Status};
+    match shortcuts::status(cx) {
+        Status::Off => t!("settings.shortcut_resident"),
+        Status::Pending => t!("settings.shortcut_pending"),
+        Status::Active(key) if !key.is_empty() => t!("settings.shortcut_active", key = key),
+        Status::Active(_) => t!("settings.shortcut_configure"),
+        Status::Refused => t!("settings.shortcut_refused"),
+        Status::Unavailable => t!("settings.shortcut_unavailable"),
+    }
 }
 
 /// A settings row: icon, name (and short description), control on the right. Used inside [`group`].
@@ -4367,6 +4435,7 @@ pub(super) fn text_button(
 
 /// "Live updates" button: installs or removes the background service (UAC prompt); shows text only while waiting.
 /// Same action as the lightning button in the search scope bar, placed here so it is easier to find.
+#[cfg(windows)]
 fn service_control(cx: &App) -> AnyElement {
     let (installed, outdated, busy) = crate::global_search::GlobalSearch::global(cx)
         .map_or_default(|g| {
@@ -4421,6 +4490,7 @@ fn service_control(cx: &App) -> AnyElement {
 }
 
 /// The service row's description: what it does, or that it's from another version of Arke.
+#[cfg(windows)]
 fn service_desc(cx: &App) -> Cow<'static, str> {
     let outdated = crate::global_search::GlobalSearch::global(cx).and_then(|g| {
         let g = g.read(cx);
@@ -4452,7 +4522,11 @@ fn search_page(s: &Settings, ui: &Ui, cx: &mut Context<Workspace>) -> Vec<AnyEle
                 .child(card(
                     Icon::Search,
                     t!("settings.global_search"),
-                    Some(t!("settings.global_search_desc")),
+                    Some(if cfg!(target_os = "linux") {
+                        t!("settings.global_search_linux_desc")
+                    } else {
+                        t!("settings.global_search_desc")
+                    }),
                     switch("global-search", on, |st| {
                         st.global_search = !st.global_search;
                     }),
@@ -4486,6 +4560,7 @@ fn search_page(s: &Settings, ui: &Ui, cx: &mut Context<Workspace>) -> Vec<AnyEle
                     st.search_skip_build_dirs = !st.search_skip_build_dirs;
                 }),
             ),
+            #[cfg(windows)]
             needs(
                 !crate::paths::is_portable(),
                 card(

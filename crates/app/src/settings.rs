@@ -680,6 +680,9 @@ pub(crate) struct Settings {
     pub(crate) show_extensions: bool,
     /// Thumbnails for images in grid view; type icons when off.
     pub(crate) show_thumbnails: bool,
+    /// Use the desktop icon theme for file and folder icons instead of Arke's own.
+    #[cfg(target_os = "linux")]
+    pub(crate) desktop_icons: bool,
     /// Thumbnails on network locations too. Reads images from the server, off by default.
     pub(crate) network_thumbnails: bool,
     /// Default sort for new tabs; changes also apply to tabs that have not picked their own sort.
@@ -884,7 +887,7 @@ impl Default for Settings {
             search_network_auto: true,
             search_network_excluded: Vec::new(),
             search_skipped_drives: Vec::new(),
-            search_excluded: Vec::new(),
+            search_excluded: crate::platform::default_search_excluded(),
             search_skip_build_dirs: false,
             search_history: true,
             net_places: Vec::new(),
@@ -912,6 +915,8 @@ impl Default for Settings {
             start_location: StartLocation::default(),
             show_extensions: true,
             show_thumbnails: true,
+            #[cfg(target_os = "linux")]
+            desktop_icons: false,
             network_thumbnails: false,
             sort_by: SortBy::default(),
             sort_descending: false,
@@ -934,7 +939,7 @@ impl Default for Settings {
             external_copy: String::new(),
             double_click_up: false,
             folder_sizes: true,
-            hide_dotfiles: false,
+            hide_dotfiles: !cfg!(windows),
             show_protected: false,
             single_click: false,
             point_to_select: true,
@@ -1258,6 +1263,17 @@ impl SettingsStore {
                 .name("settings-load".into())
                 .spawn(move || {
                     let loaded = load(&path);
+                    // The desktop's file managers keep their places in bookmarks: the pins and
+                    // they are one list on Linux (docs/linux.md).
+                    #[cfg(target_os = "linux")]
+                    let loaded = loaded.map(|mut settings| {
+                        settings.pinned = desktop_bookmarks::merge(
+                            std::mem::take(&mut settings.pinned),
+                            desktop_bookmarks::home_config().as_deref(),
+                            desktop_bookmarks::home_data().as_deref(),
+                        );
+                        settings
+                    });
                     // A broken file is not a first run: it is kept, and defaults are used.
                     let first_run = loaded.is_none() && !path.exists();
                     // No file (first run) still has to report "loaded" with defaults, otherwise nothing is saved until the next launch.
@@ -1526,7 +1542,48 @@ fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     downgrade_material(&mut value);
     let json = serde_json::to_vec_pretty(&value).map_err(std::io::Error::other)?;
     let tmp = path.with_extension("json.tmp");
-    arke_core::fs::replace_file(path, &tmp, json)
+    let written = arke_core::fs::replace_file(path, &tmp, json);
+    // The pins go to the desktop's bookmarks as well, so GNOME Files and the GTK file chooser
+    // list them; a failure there is not Arke's settings' failure.
+    #[cfg(target_os = "linux")]
+    if let Some(config) = desktop_bookmarks::home_config()
+        && let Err(error) = desktop_bookmarks::write(&settings.pinned, &config)
+    {
+        log::debug!("bookmarks: {error}");
+    }
+    written
+}
+
+#[cfg(target_os = "linux")]
+mod desktop_bookmarks {
+    use std::path::PathBuf;
+
+    pub(crate) fn home_config() -> Option<PathBuf> {
+        base("XDG_CONFIG_HOME", ".config")
+    }
+
+    pub(crate) fn home_data() -> Option<PathBuf> {
+        base("XDG_DATA_HOME", ".local/share")
+    }
+
+    fn base(variable: &str, fallback: &str) -> Option<PathBuf> {
+        std::env::var_os(variable)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(fallback)))
+    }
+
+    pub(crate) fn merge(
+        pinned: Vec<PathBuf>,
+        config: Option<&std::path::Path>,
+        data: Option<&std::path::Path>,
+    ) -> Vec<PathBuf> {
+        arke_platform::linux::bookmarks::merge(pinned, config, data)
+    }
+
+    pub(crate) fn write(pinned: &[PathBuf], config: &std::path::Path) -> std::io::Result<()> {
+        arke_platform::linux::bookmarks::write(pinned, config)
+    }
 }
 
 impl Settings {

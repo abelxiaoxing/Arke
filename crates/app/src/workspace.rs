@@ -142,6 +142,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     welcome::bind_keys(cx);
     crate::net_dialog::bind_keys(cx);
     crate::archive_password::bind_keys(cx);
+    #[cfg(target_os = "linux")]
+    crate::shell_prompts::bind_keys(cx);
     crate::recycle_bin::bind_keys(cx);
     crate::home::bind_keys(cx);
     crate::page_filter::bind_keys(cx);
@@ -3198,7 +3200,7 @@ impl Render for Workspace {
         if self.sidebar_ui.frame_wanted.take() {
             window.request_animation_frame();
         }
-        div()
+        let workspace = div()
             .id("workspace")
             .key_context("Workspace")
             .relative()
@@ -3290,6 +3292,10 @@ impl Render for Workspace {
                 let view = this.active_view().clone();
                 view.update(cx, |e, cx| e.go_forward(a, window, cx));
             }))
+            // Alt+Home: the Home page, as Explorer, GNOME Files and Dolphin have it.
+            .on_action(cx.listener(|this, _: &crate::explorer::GoHome, window, cx| {
+                this.open_home(false, window, cx);
+            }))
             .capture_action(cx.listener(|this, _: &crate::explorer::GoBack, window, cx| {
                 if Self::across_tabs(cx) {
                     cx.stop_propagation();
@@ -3370,7 +3376,10 @@ impl Render for Workspace {
             .children(welcome::welcome_card(window, cx))
             .children(update_page::update_notice(cx))
             .children(self.dialogs.net())
-            .children(self.dialogs.archive_password())
+            .children(self.dialogs.archive_password());
+        #[cfg(target_os = "linux")]
+        let workspace = workspace.children(self.dialogs.prompt());
+        workspace
             .children(self.saved.panel())
             .children(self.palette.open.as_ref().map(|(palette, _)| {
                 // Ctrl+T: clicking the backdrop closes it.

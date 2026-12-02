@@ -67,6 +67,7 @@ mod properties_card;
 mod properties_lost;
 mod properties_window;
 mod quick_look;
+#[cfg(windows)]
 mod quick_look_video;
 mod quiet_toasts;
 mod quiet_update;
@@ -147,6 +148,7 @@ type SelectCallback = Box<dyn Fn(Vec<Arc<str>>) + Send>;
 /// real is ever drawn or closed. Every command it gets is kept, with its session; a test can send
 /// a session reports of its own ([`FakeVideoHost::report`]) and see whether Quick Look gave up on
 /// it ([`FakeVideoHost::abandoned`]).
+#[cfg(windows)]
 #[derive(Default)]
 struct FakeVideoHost {
     commands: Arc<Mutex<Vec<(u64, crate::video_host::Command)>>>,
@@ -156,12 +158,14 @@ struct FakeVideoHost {
 }
 
 /// A session of [`FakeVideoHost`]: its id, where its reports go, and its abandoned flag.
+#[cfg(windows)]
 type FakeVideoSession = (
     u64,
     flume::Sender<crate::video_host::Report>,
     Arc<std::sync::atomic::AtomicBool>,
 );
 
+#[cfg(windows)]
 impl FakeVideoHost {
     fn open(&self, path: &Path) -> Option<crate::video_host::VideoSession> {
         use crate::video_host::{Command, PlayState, Report, VideoSession};
@@ -286,6 +290,7 @@ struct FakeShell {
     /// Files asked for their details; ones named `silent*` have none.
     detail_reads: Mutex<Vec<PathBuf>>,
     /// Videos played in Quick Look (`Shell::open_video`), by the fake host below.
+    #[cfg(windows)]
     videos: FakeVideoHost,
     /// Icon files asked for an icon (file, index, size); only `.ico` files have one.
     resource_icons: Mutex<Vec<(PathBuf, i32, u32)>>,
@@ -1348,6 +1353,8 @@ impl Shell for FakeShell {
         crate::shell::FileDetails {
             accessed: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             size_on_disk: Some(8192),
+            #[cfg(target_os = "linux")]
+            unix: None,
         }
     }
 
@@ -1566,6 +1573,7 @@ impl Shell for FakeShell {
         }))
     }
 
+    #[cfg(windows)]
     fn open_video(&self, path: &Path, _max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
         self.videos.open(path)
     }

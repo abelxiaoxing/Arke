@@ -1313,6 +1313,26 @@ fn source_preview(source: Source, (width, height): (f32, f32)) -> gpui::Div {
                 .child(nav_pane(c, true))
                 .child(details(&[42., 20., 18.])),
         ),
+        // A header bar with the path, the places sidebar, and a list.
+        Source::LinuxDesktop => frame
+            .child(
+                div()
+                    .h(px(5.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.))
+                    .child(div().size(px(4.)).rounded(px(1.)).bg(c.faint))
+                    .child(div().w(px(36.)).h(px(3.)).rounded(px(1.)).bg(c.paper)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap(px(5.))
+                    .child(nav_pane(c, false))
+                    .child(details(&[44., 20.])),
+            ),
         // Window buttons, the sidebar, and icons.
         Source::Finder => {
             frame

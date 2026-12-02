@@ -202,6 +202,7 @@ pub(super) fn note(title: &str, desc: Option<&str>) -> Option<usize> {
 }
 
 /// A row made on the current page was dropped before it was shown.
+#[cfg(windows)]
 pub(super) fn forget(title: &str) {
     BUILD.with_borrow_mut(|b| {
         let page = b.page;
