@@ -386,7 +386,13 @@ mod tests {
     #[test]
     fn protocol_keeps_non_utf8_paths() {
         // A lone surrogate is a valid Windows file name but not valid UTF-8.
+        #[cfg(windows)]
         let raw = crate::platform::sys::os_string_from_wide(&[0x0041, 0xD800, 0x0042]);
+        #[cfg(unix)]
+        let raw = {
+            use std::os::unix::ffi::OsStrExt as _;
+            std::ffi::OsStr::from_bytes(b"A\xff\xfe\xef\xbf\xbdB")
+        };
         let req = Request::Open(OpenRequest {
             path: Some(PathBuf::from(raw)),
             bench: None,

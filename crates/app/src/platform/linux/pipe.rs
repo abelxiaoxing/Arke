@@ -179,16 +179,25 @@ fn call(data: &[u8], timeout: Duration) -> Asked {
     }
 }
 
-/// `s` as UTF-16 units, as the protocols written on Windows have their strings ([`Request`]'s
-/// encoding). Linux names are bytes: those that are Unicode are kept exactly, the others lose
-/// what Unicode can't hold. For the protocols only: a file's name is kept as `OsStr` elsewhere.
+/// Path field in the shared UTF-16 instance protocol. Escape non-UTF-8 bytes with the same
+/// reversible encoding as the file list, including literal replacement characters.
 pub(crate) fn os_str_to_wide(s: &std::ffi::OsStr) -> Vec<u16> {
-    s.to_string_lossy().encode_utf16().collect()
+    if let Some(text) = s
+        .to_str()
+        .filter(|s| !s.contains(char::REPLACEMENT_CHARACTER))
+    {
+        return text.encode_utf16().collect();
+    }
+    arke_core::name::encode(s).encode_utf16().collect()
 }
 
 /// The string `units` ([`os_str_to_wide`]) stand for.
 pub(crate) fn os_string_from_wide(units: &[u16]) -> std::ffi::OsString {
-    String::from_utf16_lossy(units).into()
+    let text = String::from_utf16_lossy(units);
+    match arke_core::name::decode(&text) {
+        std::borrow::Cow::Borrowed(_) => text.into(),
+        std::borrow::Cow::Owned(raw) => raw,
+    }
 }
 
 /// The command line as the system passed it, as text: Linux hands each argument on its own, so
