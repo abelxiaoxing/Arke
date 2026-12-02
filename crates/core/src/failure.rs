@@ -129,6 +129,7 @@ pub const fn from_hresult(hr: i32) -> FailReason {
 /// Reason for an I/O error.
 #[must_use]
 pub fn from_io(e: &std::io::Error) -> FailReason {
+    #[cfg(windows)]
     if let Some(code) = e.raw_os_error() {
         return from_win32(code.cast_unsigned());
     }
@@ -137,6 +138,8 @@ pub fn from_io(e: &std::io::Error) -> FailReason {
         std::io::ErrorKind::PermissionDenied => FailReason::AccessDenied,
         std::io::ErrorKind::ReadOnlyFilesystem => FailReason::ReadOnly,
         std::io::ErrorKind::StorageFull => FailReason::DiskFull,
+        #[cfg(unix)]
+        std::io::ErrorKind::AlreadyExists => FailReason::NameTaken,
         _ => FailReason::Other,
     }
 }
@@ -210,10 +213,17 @@ mod tests {
     }
 
     #[test]
-    fn io_errors_use_the_os_code_first() {
+    fn io_errors_use_native_reasons() {
+        #[cfg(windows)]
         assert_eq!(
             from_io(&std::io::Error::from_raw_os_error(32)),
             FailReason::InUse
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            from_io(&std::io::Error::from_raw_os_error(13)),
+            FailReason::AccessDenied,
+            "EACCES"
         );
         assert_eq!(
             from_io(&std::io::Error::from(std::io::ErrorKind::NotFound)),

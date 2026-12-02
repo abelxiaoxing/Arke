@@ -909,12 +909,18 @@ mod tests {
     /// duplicate, and a move into its own folder has nothing to do.
     #[test]
     fn an_unchecked_operation_lands_every_item_under_its_own_name() {
-        let op = copy(&["C:/s/a.txt", "C:/pf/b.txt"], "C:/PF");
+        let op = copy(&["C:/s/a.txt", "C:/pf/b.txt", "C:/PF/c.txt"], "C:/PF");
+        let other_case = if cfg!(windows) {
+            Landing::Duplicate
+        } else {
+            Landing::Free
+        };
         assert_eq!(
             SettledOp::unchecked(op).items,
             [
                 placed("C:/s/a.txt", "C:/PF", Landing::Free),
-                placed("C:/pf/b.txt", "C:/PF", Landing::Duplicate),
+                placed("C:/pf/b.txt", "C:/PF", other_case),
+                placed("C:/PF/c.txt", "C:/PF", Landing::Duplicate),
             ]
         );
         let moved = FileOp::Move {
@@ -967,7 +973,17 @@ mod tests {
             target,
             Some(&Found::UNKNOWN)
         ));
-        let chosen = Path::new("C:/PF/Data/A.txt");
+        let chosen = replaced[0].path.as_path();
+        assert_eq!(
+            SettledOp::may_write(
+                &replaced,
+                None,
+                Path::new("C:/PF/Data/A.txt"),
+                Some(&file(10, then))
+            ),
+            cfg!(windows),
+            "a differently cased file is not approved on Unix"
+        );
         assert!(
             SettledOp::may_write(&replaced, None, chosen, Some(&file(10, then))),
             "the file the user chose to replace"
@@ -1011,14 +1027,15 @@ mod tests {
             ),
             "only that file, nothing inside a folder of that name"
         );
-        assert!(
+        assert_eq!(
             SettledOp::may_write(
                 &[],
                 Some(Path::new("C:/pf/a.txt")),
                 Path::new("C:/pf/A.txt"),
                 Some(&file(1, then))
             ),
-            "a rename that only changes case"
+            cfg!(windows),
+            "a case-only rename must not overwrite a distinct file on Unix"
         );
     }
 }
