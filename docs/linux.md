@@ -45,6 +45,7 @@ checksummed candidate tarball; neither requires publishing a release.
   that are not UTF-8 keep their bytes. Locations includes mounted disks and GVfs/KIO shares.
   Pins and desktop bookmarks, the interface font and the Linux setup preset follow desktop
   conventions. There is no second key scheme.
+  [See Chinese input in the address bar on Wayland.](../.github/assets/linux-fcitx5.png)
 - **Copy, move and delete.** The Linux engine uses the shared conflict review: directories
   merge, while colliding files can be kept under a new name, replaced or skipped. A file
   that changes after review is not silently replaced. Undo removes new copies, not files
@@ -62,6 +63,7 @@ checksummed candidate tarball; neither requires publishing a release.
   is available), permissions in symbolic and octal notation, MIME type and a link's stored
   target, including a dangling link. The **Permissions** column can be shown and sorted in
   Details; neither drawing it nor sorting it looks up accounts.
+  [See files sorted by their Unix permissions.](../.github/assets/linux-permissions.png)
 - **New, icons and Home.** Put regular files in the XDG Templates directory (normally
   `~/Templates`); choose one from the background **New** menu to create a copy. Arke's own
   icons remain the default. Enable **Use the desktop theme for file and folder icons** to use
