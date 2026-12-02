@@ -27,14 +27,27 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// Takes dropped files that are in the temp folder (see the module docs). Returns the paths to
 /// use instead, and whether any were taken (they then should be moved, not copied, from where
 /// they are now).
-pub(crate) fn hold_temp_drop(paths: Vec<PathBuf>) -> (Vec<PathBuf>, bool) {
+pub(crate) fn hold_temp_drop(paths: &[PathBuf]) -> (Vec<PathBuf>, bool) {
+    if cfg!(target_os = "linux") {
+        // URI lists name actual files. A file under /tmp is not an OLE temporary attachment.
+        return (
+            paths
+                .iter()
+                .map(|p| arke_core::name::encode_path(p))
+                .collect(),
+            false,
+        );
+    }
     let temp = std::env::temp_dir();
-    hold_in(paths, &temp, &drops_root(&temp))
+    hold_in(paths.to_vec(), &temp, &drops_root(&temp))
 }
 
-/// Whether any of `paths` is in the temp folder, where such a program puts what it lets be
-/// dragged out, to delete it once the drop returns (see the module docs).
+/// Whether a program may delete these temporary files as soon as its drop returns. Linux URI
+/// lists name ordinary files even under `/tmp`; only Windows archive drops get this treatment.
 pub(crate) fn in_temp_folder<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
     let temp = std::env::temp_dir();
     paths.into_iter().any(|p| is_same_or_inside(p, &temp))
 }

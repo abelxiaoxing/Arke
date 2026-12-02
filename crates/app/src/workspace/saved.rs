@@ -168,6 +168,8 @@ impl Workspace {
                 // Skip it if that pane went somewhere else in the meantime.
                 if e.current_path() == Some(base.as_path()) {
                     e.navigate(target, NavKind::New, cx);
+                    #[cfg(target_os = "linux")]
+                    e.keep_login_manual();
                 }
             });
         })

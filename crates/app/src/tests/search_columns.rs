@@ -4,24 +4,38 @@
 
 use gpui::{Modifiers, MouseButton, Pixels, Styled as _, point, px};
 
+use std::sync::LazyLock;
+
 use super::*;
 use crate::prefs::Col;
 use crate::settings::SettingsStore;
 
-/// A folder with long names, so its path outruns the Location column's default width.
-const LONG_A: &str = "a_rather_long_folder_name_one";
-const LONG_B: &str = "a_rather_long_folder_name_two";
-const LONG_C: &str = "a_rather_long_folder_name_three";
+const ROOT: &str = if cfg!(windows) { r"C:\s" } else { "/s" };
 
-/// What the tests select the one hit's cells by.
-const LOCATION_CELL: &str = r"location:a_rather_long_folder_name_one\a_rather_long_folder_name_two\a_rather_long_folder_name_three\plan.txt";
-const DATE_CELL: &str = r"date:a_rather_long_folder_name_one\a_rather_long_folder_name_two\a_rather_long_folder_name_three\plan.txt";
+/// A folder whose relative path outruns the Location column's default width.
+fn long_location() -> PathBuf {
+    [
+        "a_rather_long_folder_name_one",
+        "a_rather_long_folder_name_two",
+        "a_rather_long_folder_name_three",
+    ]
+    .into_iter()
+    .collect()
+}
+
+static LOCATION_CELL: LazyLock<String> = LazyLock::new(|| cell_selector("location"));
+static DATE_CELL: LazyLock<String> = LazyLock::new(|| cell_selector("date"));
+
+fn cell_selector(column: &str) -> String {
+    let rel = long_location().join("plan.txt");
+    format!("{column}:{}", rel.display())
+}
 
 fn modified() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
 }
 
-/// Opens `C:\s` on `fs`, searches its subfolders for `query` and waits for `count` hits.
+/// Opens the fixture root, searches its subfolders for `query` and waits for `count` hits.
 fn search<'a>(
     cx: &'a mut TestAppContext,
     fs: Arc<FakeFs>,
@@ -32,8 +46,8 @@ fn search<'a>(
     for col in [Col::Location, Col::Modified, Col::Size] {
         crate::prefs::set_width(col, None);
     }
-    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\s");
-    wait_until(cx, &view, "load", loaded(r"C:\s"));
+    let (view, cx) = setup(cx, fs, Arc::default(), ROOT);
+    wait_until(cx, &view, "load", loaded(ROOT));
     cx.dispatch_action(FocusSearch);
     cx.simulate_input(query);
     wait_until(cx, &view, "search results", |v| {
@@ -45,14 +59,8 @@ fn search<'a>(
 
 fn deep_fs() -> Arc<FakeFs> {
     let fs = FakeFs::new();
-    let a = format!(r"C:\s\{LONG_A}");
-    let b = format!(r"{a}\{LONG_B}");
-    let c = format!(r"{b}\{LONG_C}");
-    fs.insert_dir(r"C:\s", vec![dir(LONG_A)]);
-    fs.insert_dir(&a, vec![dir(LONG_B)]);
-    fs.insert_dir(&b, vec![dir(LONG_C)]);
     fs.insert_dir(
-        &c,
+        Path::new(ROOT).join(long_location()),
         vec![Entry::new(
             "plan.txt",
             EntryKind::File,
@@ -95,7 +103,7 @@ fn the_location_column_can_be_resized(cx: &mut TestAppContext) {
     let header = cx.debug_bounds("search-header-location").expect("drawn");
     assert!(near(header.size.width, wider), "{header:?}");
     let cell = cx
-        .debug_bounds(LOCATION_CELL)
+        .debug_bounds(&LOCATION_CELL)
         .expect("the row's Location is drawn");
     assert!(near(cell.size.width, wider), "{cell:?}");
     // Saved with the other columns' widths.
@@ -119,9 +127,9 @@ fn a_long_location_keeps_its_start_and_its_last_folder(cx: &mut TestAppContext) 
     let (_view, cx) = search(cx, deep_fs(), "plan", 1);
     let width = crate::prefs::width(Col::Location);
     let cell = cx
-        .debug_bounds(LOCATION_CELL)
+        .debug_bounds(&LOCATION_CELL)
         .expect("the row's Location is drawn");
-    let path_len = format!(r"{LONG_A}\{LONG_B}\{LONG_C}").len();
+    let path_len = long_location().as_os_str().len();
     assert!(path_len > 80, "the path must be longer than the column");
     assert!(near(cell.size.width, width), "{cell:?} {width:?}");
 
@@ -150,7 +158,9 @@ fn a_narrow_date_column_clips_its_date(cx: &mut TestAppContext) {
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
 
-    let cell = cx.debug_bounds(DATE_CELL).expect("the row's date is drawn");
+    let cell = cx
+        .debug_bounds(&DATE_CELL)
+        .expect("the row's date is drawn");
     assert!(near(cell.size.width, narrow), "{cell:?}");
     let header = cx.debug_bounds("search-header-modified").expect("drawn");
     assert!(near(header.size.width, narrow), "{header:?}");

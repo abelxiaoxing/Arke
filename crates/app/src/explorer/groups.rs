@@ -359,7 +359,9 @@ fn name_group(entry: &Entry) -> String {
 /// own section.
 fn group_of(entry: &Entry, column: SortColumn, folders_apart: bool, today: Today) -> String {
     let dir = entry.is_dir_like();
-    if dir && (folders_apart || !matches!(column, SortColumn::Modified | SortColumn::Created)) {
+    let shared_section = matches!(column, SortColumn::Modified | SortColumn::Created)
+        || (cfg!(target_os = "linux") && column == SortColumn::Attributes);
+    if dir && (folders_apart || !shared_section) {
         // Same localized "folder" label as the Type column.
         return arke_core::format::type_label(entry);
     }
@@ -373,7 +375,8 @@ fn group_of(entry: &Entry, column: SortColumn, folders_apart: bool, today: Today
             "" => t!("group.no_extension").into_owned(),
             ext => ext.to_uppercase(),
         },
-        SortColumn::Attributes => match entry.attribute_letters() {
+        SortColumn::Attributes => match entry.attributes_text() {
+            "" if cfg!(target_os = "linux") => t!("group.unknown").into_owned(),
             "" => t!("group.no_attributes").into_owned(),
             letters => letters.to_owned(),
         },

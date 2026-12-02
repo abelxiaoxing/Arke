@@ -24,8 +24,13 @@ fn path_bar_expands_environment_variables(cx: &mut TestAppContext) {
 #[gpui::test]
 fn path_bar_suggests_folders(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
+    let (base, docs, prefix, completed) = if cfg!(windows) {
+        (r"C:\p", r"C:\p\Docs", r"C:\p\do", r"C:\p\Docs\")
+    } else {
+        ("/p", "/p/Docs", "/p/do", "/p/Docs/")
+    };
     fs.insert_dir(
-        r"C:\p",
+        base,
         vec![
             dir("Docs"),
             dir("Downloads"),
@@ -33,19 +38,19 @@ fn path_bar_suggests_folders(cx: &mut TestAppContext) {
             file("do.txt", 1),
         ],
     );
-    fs.insert_many(r"C:\p\Docs", 1);
-    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\p");
-    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    fs.insert_many(docs, 1);
+    let (view, cx) = setup(cx, fs, Arc::default(), base);
+    wait_until(cx, &view, "load", loaded(base));
     cx.simulate_keystrokes("ctrl-l");
     assert!(view.update(cx, |v, _| v.editing_path_for_test()));
-    cx.simulate_input(r"C:\p\do");
+    cx.simulate_input(prefix);
     wait_until(cx, &view, "suggestions", |v| {
         v.suggestion_names() == ["Docs", "Downloads"]
     });
     cx.simulate_keystrokes("down tab");
-    assert_eq!(view.update(cx, |v, cx| v.path_text(cx)), r"C:\p\Docs\");
+    assert_eq!(view.update(cx, |v, cx| v.path_text(cx)), completed);
     cx.simulate_keystrokes("enter");
-    wait_until(cx, &view, "go", loaded(r"C:\p\Docs"));
+    wait_until(cx, &view, "go", loaded(docs));
     assert!(view.update(cx, |v, _| !v.editing_path_for_test()));
 }
 
@@ -174,11 +179,16 @@ fn typing_a_command_in_the_path_bar_runs_it_here(cx: &mut TestAppContext) {
 #[gpui::test]
 fn home_has_the_path_bar(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_many(r"C:\t", 1);
-    fs.insert_many(r"C:\Work\Reports", 2);
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
+    let (start, partial, reports) = if cfg!(windows) {
+        (r"C:\t", r"C:\Wo", r"C:\Work\Reports")
+    } else {
+        ("/t", "/Wo", "/Work/Reports")
+    };
+    fs.insert_many(start, 1);
+    fs.insert_many(reports, 2);
+    let (ws, cx) = setup_workspace(cx, fs, start);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    wait_until(cx, &view, "load", loaded(start));
     let refresh = |cx: &mut VisualTestContext| {
         for _ in 0..3 {
             cx.update(|window, _| window.refresh());
@@ -215,7 +225,7 @@ fn home_has_the_path_bar(cx: &mut TestAppContext) {
     assert_eq!(page(cx), home, "Home stays");
 
     // Esc: back to Home with the keyboard, nothing opened.
-    cx.simulate_input(r"C:\Wo");
+    cx.simulate_input(partial);
     cx.simulate_keystrokes("escape");
     refresh(cx);
     assert!(!editing(cx));
@@ -223,7 +233,7 @@ fn home_has_the_path_bar(cx: &mut TestAppContext) {
     assert_eq!(stop(cx), "list0", "the keyboard is back on Home");
     assert_eq!(
         view.update(cx, |v, _| v.current_path().map(Path::to_path_buf)),
-        Some(PathBuf::from(r"C:\t")),
+        Some(PathBuf::from(start)),
         "the folder under Home is as it was"
     );
 
@@ -241,9 +251,9 @@ fn home_has_the_path_bar(cx: &mut TestAppContext) {
 
     // A path typed and Enter: the folder opens in this tab and Home gives way.
     cx.simulate_keystrokes("ctrl-l");
-    cx.simulate_input(r"C:\Work\Reports");
+    cx.simulate_input(reports);
     cx.simulate_keystrokes("enter");
-    wait_until(cx, &view, "the typed folder", loaded(r"C:\Work\Reports"));
+    wait_until(cx, &view, "the typed folder", loaded(reports));
     refresh(cx);
     assert_eq!(page(cx), None, "Home gave way");
     assert_eq!(

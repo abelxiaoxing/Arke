@@ -89,7 +89,8 @@ pub(crate) struct UndoEntry {
     pub(crate) verb: &'static str,
     pub(crate) undo: Undo,
     /// What redoes it once undone (see [`crate::shell::redo_of`]); `None` if it can't be redone.
-    redo: Option<FileOp>,
+    /// The bool retains New-from-Template's explicit no-replace intent.
+    redo: Option<(FileOp, bool)>,
 }
 
 const UNDO_MAX: usize = 30;
@@ -104,6 +105,16 @@ impl UndoHistory {
         verb: &'static str,
         undo: Undo,
         redo: Option<FileOp>,
+        fresh: bool,
+    ) -> u64 {
+        Self::push_with_intent(cx, verb, undo, redo.map(|op| (op, false)), fresh)
+    }
+
+    fn push_with_intent(
+        cx: &mut App,
+        verb: &'static str,
+        undo: Undo,
+        redo: Option<(FileOp, bool)>,
         fresh: bool,
     ) -> u64 {
         if fresh {
@@ -157,16 +168,22 @@ pub(crate) struct RedoEntry {
     /// Original operation (locale key, `op.*`).
     pub(crate) verb: &'static str,
     op: FileOp,
+    template: bool,
 }
 
 impl Global for RedoStack {}
 
 impl RedoStack {
-    fn push(cx: &mut App, verb: &'static str, op: FileOp) -> u64 {
+    fn push(cx: &mut App, verb: &'static str, op: FileOp, template: bool) -> u64 {
         let stack = cx.default_global::<Self>();
         stack.next_id += 1;
         let id = stack.next_id;
-        stack.entries.push(RedoEntry { id, verb, op });
+        stack.entries.push(RedoEntry {
+            id,
+            verb,
+            op,
+            template,
+        });
         if stack.entries.len() > UNDO_MAX {
             stack.entries.remove(0);
         }
@@ -270,8 +287,10 @@ pub(crate) struct OpFollowUp {
     subject: Option<(String, usize)>,
     /// The operation that ran, so its undo knows how to redo it (boxed: events stay small).
     op: Option<Box<FileOp>>,
+    /// Whether `op` is New-from-Template; redo must retain its no-replace behavior.
+    template: bool,
     /// This is an undo: once it is done, this (original verb, operation) can be redone.
-    redo: Option<Box<(&'static str, FileOp)>>,
+    redo: Option<Box<(&'static str, FileOp, bool)>>,
     /// This is a redo of that operation (verb): says so, and keeps the rest of the redo stack.
     redone: Option<&'static str>,
     /// Handed to the external copy program instead of running here.
@@ -425,6 +444,8 @@ pub(crate) struct JobEnv {
     /// Where a copy or move asks the user about those names (`AppEvent::ConflictAsk`).
     asks: flume::Sender<AppEvent>,
     owner: Option<WindowRef>,
+    /// New-from-Template uses no-replace conflicts. Explicit, never inferred from a source path.
+    template: bool,
     /// Jobs on the same drive run one after another (setting).
     serialize: bool,
     /// Read copies back and compare them with their sources (setting).
@@ -582,6 +603,14 @@ impl JobEnv {
         } else {
             None
         };
+        #[cfg(target_os = "linux")]
+        if self.template {
+            let (result, undo) =
+                crate::platform::linux::run_template_file_op(op, Some(progress), self.verify);
+            return (result, undo, false, None, None);
+        }
+        #[cfg(not(target_os = "linux"))]
+        debug_assert!(!self.template);
         if !matches!(op, FileOp::Copy { .. } | FileOp::Move { .. }) {
             let (result, undo) = self.shell.file_op_tracked(op, self.owner, progress);
             return (result, undo, false, None, None);
@@ -617,6 +646,7 @@ impl JobEnv {
     ) -> Result<OpOutcome, ShellError> {
         if self.verify
             && !remote
+            && !self.shell.verifies_copies()
             && matches!(settled.op, FileOp::Copy { .. })
             && matches!(result, Ok(OpOutcome::Done))
             && let Some(Undo::Remove(created)) = undo
@@ -1110,6 +1140,7 @@ impl Explorer {
             fs: Arc::clone(&self.services.fs),
             asks: self.events_tx.clone(),
             owner: self.owner,
+            template: false,
             serialize: settings.queue_same_drive,
             verify: settings.verify_copies,
             external_copy: transfer
@@ -2101,6 +2132,19 @@ impl Explorer {
         self.create_new(NewItem::TextFile, None, cx);
     }
 
+    /// Copies an XDG Templates file into the folder shown. The ordinary copy operation supplies
+    /// undo and redo; its result names the actual copy, including an automatic `(2)` on collision.
+    pub(super) fn new_from_template(&mut self, template: PathBuf, cx: &mut Context<Self>) {
+        let Some(parent) = self.current_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let op = FileOp::Copy {
+            sources: vec![template],
+            dest: parent,
+        };
+        self.run_with_intent(op, OpFollowUp::default(), true, cx);
+    }
+
     /// Starts renaming the new folder once it appears. Checked during render because moving focus
     /// needs a Window.
     pub(super) fn poll_pending_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2182,7 +2226,7 @@ impl Explorer {
             redone: Some(entry.verb),
             ..OpFollowUp::default()
         };
-        self.run_op(entry.op, follow, cx);
+        self.run_with_intent(entry.op, follow, entry.template, cx);
     }
 
     /// "Undo" on a notice or in the progress center: undoes that operation (if it still can be),
@@ -2204,7 +2248,10 @@ impl Explorer {
         let follow = OpFollowUp {
             dest: entry.undo.target_dir().map(Path::to_path_buf),
             select,
-            redo: entry.redo.clone().map(|op| Box::new((entry.verb, op))),
+            redo: entry
+                .redo
+                .clone()
+                .map(|(op, template)| Box::new((entry.verb, op, template))),
             ..OpFollowUp::default()
         };
         let env = self.job_env(false, cx);
@@ -2444,25 +2491,66 @@ impl Explorer {
     }
 
     pub(super) fn run_op(&mut self, op: FileOp, follow: OpFollowUp, cx: &mut Context<Self>) {
-        let env = self.job_env(false, cx);
+        self.run_with_intent(op, follow, false, cx);
+    }
+
+    fn run_with_intent(
+        &mut self,
+        op: FileOp,
+        mut follow: OpFollowUp,
+        template: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if template && let FileOp::Copy { sources, dest } = &op {
+            follow.dest = Some(dest.clone());
+            if let Some(name) = sources.first().and_then(|path| path.file_name()) {
+                let name: Arc<str> = Arc::from(arke_core::name::encode(name));
+                follow.select = vec![Arc::clone(&name)];
+                follow.rename = Some((name, false));
+            }
+        }
+        // Templates never go to an external program whose conflict policy Arke cannot control.
+        let mut env = self.job_env(false, cx);
+        env.template = template;
         let tx = self.events_tx.clone();
         self.running.start();
         self.notice.text = None;
         let (job, progress) = self.track_op(op.verb(), op.subject(), op.listed(), cx);
-        spawn_thread("file-op", move || {
-            let (result, undo, _, _, lossy) = env.run(&op, &progress);
-            let _ = tx.send(AppEvent::OpFinished {
-                verb: op.verb(),
-                result,
-                follow: Box::new(OpFollowUp {
-                    undo,
-                    job,
-                    op: Some(Box::new(op)),
+        spawn_thread(
+            if template {
+                "new-from-template"
+            } else {
+                "file-op"
+            },
+            move || {
+                let (result, undo, handed_off, _, lossy) = env.run(&op, &progress);
+                let mut follow = OpFollowUp {
+                    template,
+                    handed_off,
                     lossy,
                     ..follow
-                }),
-            });
-        });
+                };
+                if template
+                    && matches!(result, Ok(OpOutcome::Done))
+                    && let Some(Undo::Remove(created)) = &undo
+                    && let Some(name) = created.first().and_then(|path| path.file_name())
+                {
+                    let name: Arc<str> = Arc::from(arke_core::name::encode(name));
+                    follow.select = vec![Arc::clone(&name)];
+                    follow.rename = Some((name, false));
+                }
+                let _ = tx.send(AppEvent::OpFinished {
+                    verb: op.verb(),
+                    result,
+                    follow: Box::new(OpFollowUp {
+                        undo,
+                        job,
+                        op: Some(Box::new(op)),
+                        ..follow
+                    }),
+                });
+            },
+        );
         cx.notify();
     }
 
@@ -2503,18 +2591,18 @@ impl Explorer {
             .op
             .as_ref()
             .zip(follow.undo.as_ref())
-            .and_then(|(op, undo)| crate::shell::redo_of(op, undo));
-        let undo_id = follow
-            .undo
-            .clone()
-            .map(|undo| UndoHistory::push(cx, verb, undo, redo, follow.redone.is_none()));
+            .and_then(|(op, undo)| crate::shell::redo_of(op, undo))
+            .map(|op| (op, follow.template));
+        let undo_id = follow.undo.clone().map(|undo| {
+            UndoHistory::push_with_intent(cx, verb, undo, redo, follow.redone.is_none())
+        });
         if let (Some(job), Some(undo)) = (follow.job, undo_id) {
             crate::op_center::OpCenter::set_undo(cx, job, undo);
         }
         // Undone completely: Ctrl+Y can redo it.
         if let (Some(redo), Ok(OpOutcome::Done)) = (follow.redo.clone(), &result) {
-            let (original, op) = *redo;
-            let redo_id = RedoStack::push(cx, original, op);
+            let (original, op, template) = *redo;
+            let redo_id = RedoStack::push(cx, original, op, template);
             if let Some(job) = follow.job {
                 crate::op_center::OpCenter::set_redo(cx, job, redo_id);
             }
@@ -2557,8 +2645,12 @@ impl Explorer {
             follow.op.as_deref(),
             Some(FileOp::Delete { recycle: true, .. })
         );
-        // What a failure offers to try again: nothing after running as administrator.
-        let failed_op = follow.op.as_deref().filter(|_| !follow.elevated);
+        // Don't retry an elevated job, or lose a template's keep-both intent by retrying it
+        // as a plain FileOp.
+        let failed_op = follow
+            .op
+            .as_deref()
+            .filter(|_| !follow.elevated && !follow.template);
         match result {
             // Too big for the Recycle Bin: kept, and Arke asks about deleting them permanently
             // (instead of the error toast); other failures still show theirs.
@@ -2862,13 +2954,13 @@ mod tests {
         use arke_core::failure::FailReason;
         let hashed = |i: usize| {
             failure(
-                &format!(r"C:\u\.cache\models\{i:04}a1b2c3d4e5f60718.bin"),
+                &format!("u/.cache/models/{i:04}a1b2c3d4e5f60718.bin"),
                 FailReason::AccessDenied,
             )
         };
         let mut failed: Vec<_> = (0..40).map(hashed).collect();
-        failed.push(failure(r"C:\u\.cache\x.txt", FailReason::InUse));
-        let roots = [PathBuf::from(r"C:\u\.cache"), PathBuf::from(r"C:\u\other")];
+        failed.push(failure("u/.cache/x.txt", FailReason::InUse));
+        let roots = [PathBuf::from("u/.cache"), PathBuf::from("u/other")];
         let summary = failures_summary(&failed, &roots);
         assert_eq!(summary.count, 41);
         assert_eq!(summary.reason, FailReason::AccessDenied);
@@ -2912,21 +3004,21 @@ mod tests {
             assert!(!is_internal_name(plain), "{plain}");
         }
         let failed = [
-            failure(r"C:\t\$R1A2B3C.txt", FailReason::InUse),
-            failure(r"C:\t\a.txt", FailReason::AccessDenied),
-            failure(r"C:\t\b.txt", FailReason::AccessDenied),
-            failure(r"C:\t\a.txt", FailReason::AccessDenied),
-            failure(r"C:\t\c.txt", FailReason::InUse),
-            failure(r"C:\t\d.txt", FailReason::Gone),
-            failure(r"C:\t\e.txt", FailReason::Gone),
+            failure("t/$R1A2B3C.txt", FailReason::InUse),
+            failure("t/a.txt", FailReason::AccessDenied),
+            failure("t/b.txt", FailReason::AccessDenied),
+            failure("t/a.txt", FailReason::AccessDenied),
+            failure("t/c.txt", FailReason::InUse),
+            failure("t/d.txt", FailReason::Gone),
+            failure("t/e.txt", FailReason::Gone),
         ];
         let summary = failures_summary(&failed, &[]);
         assert_eq!(summary.count, 7);
         // Three denied, two in use, two gone.
         assert_eq!(summary.reason, FailReason::AccessDenied);
         let tie = [
-            failure(r"C:\t\p.txt", FailReason::InUse),
-            failure(r"C:\t\q.txt", FailReason::Gone),
+            failure("t/p.txt", FailReason::InUse),
+            failure("t/q.txt", FailReason::Gone),
         ];
         assert_eq!(failures_summary(&tie, &[]).reason, FailReason::InUse);
         assert_eq!(summary.names, ["a.txt", "b.txt", "c.txt"]);
@@ -2954,48 +3046,48 @@ mod tests {
         use arke_core::failure::FailReason;
         let moved = SettledOp {
             items: vec![
-                placed(r"C:\s\Docs", r"E:\", Landing::Free),
-                placed(r"C:\s\x.txt", r"E:\", Landing::Renamed("x (2).txt".into())),
-                placed(r"C:\s\Pics", r"E:\", Landing::Free),
-                placed(r"C:\s\ok.txt", r"E:\", Landing::Free),
+                placed("C:/s/Docs", "E:/", Landing::Free),
+                placed("C:/s/x.txt", "E:/", Landing::Renamed("x (2).txt".into())),
+                placed("C:/s/Pics", "E:/", Landing::Free),
+                placed("C:/s/ok.txt", "E:/", Landing::Free),
             ],
             ..SettledOp::plain(FileOp::Move {
-                sources: [r"C:\s\Docs", r"C:\s\x.txt", r"C:\s\Pics", r"C:\s\ok.txt"]
+                sources: ["C:/s/Docs", "C:/s/x.txt", "C:/s/Pics", "C:/s/ok.txt"]
                     .map(PathBuf::from)
                     .to_vec(),
-                dest: PathBuf::from(r"E:\"),
+                dest: PathBuf::from("E:/"),
             })
         };
         let failed = [
-            failure(r"C:\s\Docs\sub\deep.txt", FailReason::PropertiesLost),
-            failure(r"C:\s\x.txt", FailReason::PropertiesLost),
-            failure(r"C:\s\Docs\sub\deep.txt", FailReason::PropertiesLost),
-            failure(r"C:\s\Pics\album", FailReason::PropertiesLost),
-            failure(r"C:\s\Pics\album\cover.jpg", FailReason::PropertiesLost),
-            failure(r"C:\s\locked.txt", FailReason::InUse),
+            failure("C:/s/Docs/sub/deep.txt", FailReason::PropertiesLost),
+            failure("C:/s/x.txt", FailReason::PropertiesLost),
+            failure("C:/s/Docs/sub/deep.txt", FailReason::PropertiesLost),
+            failure("C:/s/Pics/album", FailReason::PropertiesLost),
+            failure("C:/s/Pics/album/cover.jpg", FailReason::PropertiesLost),
+            failure("C:/s/locked.txt", FailReason::InUse),
         ];
         let rerun = lossy_rerun(&moved, &failed).expect("runs again");
         assert!(rerun.drop_properties);
         assert_eq!(
             rerun.items,
             [
-                placed(r"C:\s\Docs\sub\deep.txt", r"E:\Docs\sub", Landing::Free),
-                placed(r"C:\s\x.txt", r"E:\", Landing::Renamed("x (2).txt".into())),
-                placed(r"C:\s\Pics\album", r"E:\Pics", Landing::Free),
+                placed("C:/s/Docs/sub/deep.txt", "E:/Docs/sub", Landing::Free),
+                placed("C:/s/x.txt", "E:/", Landing::Renamed("x (2).txt".into())),
+                placed("C:/s/Pics/album", "E:/Pics", Landing::Free),
             ]
         );
         assert_eq!(
             rerun.op,
             FileOp::Move {
-                sources: [r"C:\s\Docs\sub\deep.txt", r"C:\s\x.txt", r"C:\s\Pics\album"]
+                sources: ["C:/s/Docs/sub/deep.txt", "C:/s/x.txt", "C:/s/Pics/album"]
                     .map(PathBuf::from)
                     .to_vec(),
-                dest: PathBuf::from(r"E:\"),
+                dest: PathBuf::from("E:/"),
             }
         );
         assert_eq!(
             rerun.emptied,
-            [r"C:\s\Docs\sub", r"C:\s\Docs", r"C:\s\Pics"].map(PathBuf::from),
+            ["C:/s/Docs/sub", "C:/s/Docs", "C:/s/Pics"].map(PathBuf::from),
             "deepest first"
         );
 
@@ -3003,37 +3095,37 @@ mod tests {
         // the system, so nothing inside it can be placed.
         let copied = SettledOp {
             items: vec![
-                placed(r"C:\s\Docs", r"E:\", Landing::Free),
-                placed(r"C:\s\Same", r"C:\s", Landing::Duplicate),
+                placed("C:/s/Docs", "E:/", Landing::Free),
+                placed("C:/s/Same", "C:/s", Landing::Duplicate),
             ],
             ..SettledOp::plain(FileOp::Copy {
-                sources: [r"C:\s\Docs", r"C:\s\Same"].map(PathBuf::from).to_vec(),
-                dest: PathBuf::from(r"E:\"),
+                sources: ["C:/s/Docs", "C:/s/Same"].map(PathBuf::from).to_vec(),
+                dest: PathBuf::from("E:/"),
             })
         };
         let rerun = lossy_rerun(
             &copied,
             &[
-                failure(r"C:\s\Docs\a.txt", FailReason::PropertiesLost),
-                failure(r"C:\s\Same\b.txt", FailReason::PropertiesLost),
+                failure("C:/s/Docs/a.txt", FailReason::PropertiesLost),
+                failure("C:/s/Same/b.txt", FailReason::PropertiesLost),
             ],
         )
         .expect("runs again");
         assert_eq!(
             rerun.items,
-            [placed(r"C:\s\Docs\a.txt", r"E:\Docs", Landing::Free)]
+            [placed("C:/s/Docs/a.txt", "E:/Docs", Landing::Free)]
         );
         assert!(rerun.emptied.is_empty());
         assert!(matches!(rerun.op, FileOp::Copy { .. }));
         assert_eq!(
             lossy_rerun(
                 &copied,
-                &[failure(r"C:\s\Same\b.txt", FailReason::PropertiesLost)]
+                &[failure("C:/s/Same/b.txt", FailReason::PropertiesLost)]
             ),
             None
         );
         assert_eq!(
-            lossy_rerun(&copied, &[failure(r"C:\s\Docs\a.txt", FailReason::InUse)]),
+            lossy_rerun(&copied, &[failure("C:/s/Docs/a.txt", FailReason::InUse)]),
             None,
             "only failures for properties run again"
         );

@@ -1,6 +1,6 @@
 [package]
 name = "arke-app"
-description = "Arke: a fast file explorer for Windows (GPUI app and Windows integration)"
+description = "Arke: a fast file explorer (GPUI app and system integration)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -42,8 +42,19 @@ parking_lot.workspace = true
 percent-encoding.workspace = true
 thiserror.workspace = true
 
-# Arke is Windows-only for now; on other targets build.rs stops with a clear message instead of
-# these failing to build (#57).
+# Linux: one binary with both display backends. `gpui_platform` pulls `gpui_linux` in without
+# its default features, so each display server is asked for here (Wayland first, X11 where the
+# environment names no Wayland compositor, see `platform/linux.rs`). Pinned with the rest of GPUI.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["x11", "wayland"] }
+# The session bus: one Arke answers the others (the instance protocol) on it.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "global_shortcuts"] }
+freedesktop-icons = "0.4"
+futures-lite = "2"
+ksni = { version = "0.3.7", default-features = false, features = ["async-io", "blocking"] }
+tempfile.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 arke-indexd.workspace = true
 gpui_windows.workspace = true
@@ -87,6 +98,8 @@ features = [
 ]
 
 [build-dependencies]
+# The version info and icon of arke.exe (`build.rs`); a build script is compiled for the host, so
+# this is a dependency on every target although only the Windows build calls it.
 embed-resource = "3"
 
 [dev-dependencies]

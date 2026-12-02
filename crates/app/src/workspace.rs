@@ -143,6 +143,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
     welcome::bind_keys(cx);
     crate::net_dialog::bind_keys(cx);
     crate::archive_password::bind_keys(cx);
+    #[cfg(target_os = "linux")]
+    crate::shell_prompts::bind_keys(cx);
     crate::recycle_bin::bind_keys(cx);
     crate::home::bind_keys(cx);
     crate::page_filter::bind_keys(cx);
@@ -936,6 +938,10 @@ impl Workspace {
             if let Some(tab) = self.tabs.get_mut(tab_ix) {
                 tab.pinned = saved.pinned;
                 tab.synced = saved.synced && tab.is_split();
+                #[cfg(target_os = "linux")]
+                for pane in &tab.panes {
+                    pane.view.update(cx, |e, _| e.keep_login_manual());
+                }
             }
             ids.push(self.tabs.get(tab_ix).map(|t| t.id));
             if saved.home {
@@ -1028,8 +1034,11 @@ impl Workspace {
             crate::settings::StartLocation::HomePage => self.open_home_as(false, true, window, cx),
             crate::settings::StartLocation::LastFolder => {
                 if let Some(last) = store.last_session_folder.clone() {
-                    self.active_view()
-                        .update(cx, |v, cx| v.navigate(last, NavKind::New, cx));
+                    self.active_view().update(cx, |v, cx| {
+                        v.navigate(last, NavKind::New, cx);
+                        #[cfg(target_os = "linux")]
+                        v.keep_login_manual();
+                    });
                 }
             }
             crate::settings::StartLocation::LastSession => {
@@ -1205,6 +1214,39 @@ impl Workspace {
         );
     }
 
+    /// Only the requesting pane in the front window may replace its sign-in action with a dialog.
+    #[cfg(target_os = "linux")]
+    fn offer_sftp_login(
+        &mut self,
+        path: &Path,
+        source: &Entity<Explorer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !window.is_window_active()
+            || self.active_view() != source
+            || self.dialogs.is_open()
+            || self.palette.open.is_some()
+            || self.saved.panel().is_some()
+            || self.page_shown()
+            || self.tabs[self.active]
+                .panes
+                .iter()
+                .any(|p| p.view.read(cx).has_open_dialog())
+        {
+            return;
+        }
+        if matches!(&source.read(cx).error_action, Some(crate::explorer::ErrorAction::Login(asked)) if asked == path)
+        {
+            // Keep the action as the target of this sign-in; the dialog takes the place of the toast.
+            source.update(cx, |e, cx| {
+                e.error = None;
+                cx.notify();
+            });
+            self.remote_login(path, source, window, cx);
+        }
+    }
+
     /// Right-click on a folder of a path bar: the sidebar's menu for it (#257). A drive or share
     /// root is the place itself, with its own rows.
     fn show_folder_menu(
@@ -1344,6 +1386,8 @@ impl Workspace {
                 self.activate_pane(tab_ix, pane_ix, window, cx);
             }
             ExplorerEvent::ConflictAsked => {}
+            #[cfg(target_os = "linux")]
+            ExplorerEvent::OfferSftpLogin(path) => self.offer_sftp_login(path, source, window, cx),
             ExplorerEvent::NetLogin(path) if arke_core::remote::is_remote(path) => {
                 self.remote_login(path, source, window, cx);
             }
@@ -1720,6 +1764,10 @@ impl Workspace {
             if at <= self.active {
                 self.active += 1;
             }
+            #[cfg(target_os = "linux")]
+            self.tabs[at]
+                .view()
+                .update(cx, |e, _| e.keep_login_manual());
             // Explorer::new focuses its own list; give focus back to the active tab.
             self.focus_active(window, cx);
         }
@@ -3199,7 +3247,7 @@ impl Render for Workspace {
         if self.sidebar_ui.frame_wanted.take() {
             window.request_animation_frame();
         }
-        div()
+        let workspace = div()
             .id("workspace")
             .key_context("Workspace")
             .relative()
@@ -3291,6 +3339,10 @@ impl Render for Workspace {
                 let view = this.active_view().clone();
                 view.update(cx, |e, cx| e.go_forward(a, window, cx));
             }))
+            // Alt+Home: the Home page, as Explorer, GNOME Files and Dolphin have it.
+            .on_action(cx.listener(|this, _: &crate::explorer::GoHome, window, cx| {
+                this.open_home(false, window, cx);
+            }))
             .capture_action(cx.listener(|this, _: &crate::explorer::GoBack, window, cx| {
                 if Self::across_tabs(cx) {
                     cx.stop_propagation();
@@ -3371,7 +3423,10 @@ impl Render for Workspace {
             .children(welcome::welcome_card(window, cx))
             .children(update_page::update_notice(cx))
             .children(self.dialogs.net())
-            .children(self.dialogs.archive_password())
+            .children(self.dialogs.archive_password());
+        #[cfg(target_os = "linux")]
+        let workspace = workspace.children(self.dialogs.prompt());
+        workspace
             .children(self.saved.panel())
             .children(self.palette.open.as_ref().map(|(palette, _)| {
                 // Ctrl+T: clicking the backdrop closes it.

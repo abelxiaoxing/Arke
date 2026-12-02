@@ -3795,7 +3795,12 @@ fn session_restore_brings_back_several_home_tabs(cx: &mut TestAppContext) {
 #[gpui::test]
 fn session_restore_brings_back_settings_and_recycle_bin_tabs(cx: &mut TestAppContext) {
     use crate::settings::{Session, SessionPage, SessionTab};
-    let fs = folders(&[r"C:\p", r"C:\q", r"C:\r"]);
+    let (first, second, last) = if cfg!(windows) {
+        (r"C:\p", r"C:\q", r"C:\r")
+    } else {
+        ("/p", "/q", "/r")
+    };
+    let fs = folders(&[first, second, last]);
     arke_core::fs::mark_ui_thread();
     rust_i18n::set_locale("en");
     cx.executor().allow_parking();
@@ -3811,10 +3816,10 @@ fn session_restore_brings_back_settings_and_recycle_bin_tabs(cx: &mut TestAppCon
     let session = Session {
         workspace: None,
         tabs: vec![
-            tab(r"C:\p", None),
-            tab(r"C:\p", Some(SessionPage::Settings)),
-            tab(r"C:\q", Some(SessionPage::Recycle)),
-            tab(r"C:\r", None),
+            tab(first, None),
+            tab(first, Some(SessionPage::Settings)),
+            tab(second, Some(SessionPage::Recycle)),
+            tab(last, None),
         ],
         active: 1,
     };
@@ -3827,7 +3832,7 @@ fn session_restore_brings_back_settings_and_recycle_bin_tabs(cx: &mut TestAppCon
     let (ws, cx) = cx.add_window_view(move |window, cx| {
         Workspace::new(
             services,
-            p(r"C:\p"),
+            p(first),
             false,
             Some(restore),
             None,
@@ -3870,10 +3875,11 @@ fn session_restore_brings_back_settings_and_recycle_bin_tabs(cx: &mut TestAppCon
 #[gpui::test]
 fn middle_click_opens_pages_in_background_tabs(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_many(r"C:\a", 1);
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let folder = if cfg!(windows) { r"C:\a" } else { "/a" };
+    fs.insert_many(folder, 1);
+    let (ws, cx) = setup_workspace(cx, fs, folder);
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &first, "load", loaded(r"C:\a"));
+    wait_until(cx, &first, "load", loaded(folder));
     ws.update_in(cx, |ws, window, cx| {
         ws.open_settings_in_background_for_test(window, cx);
     });
@@ -4131,10 +4137,11 @@ fn middle_click_on_home_and_settings_opens_a_background_tab(cx: &mut TestAppCont
 #[gpui::test]
 fn reopening_a_closed_tab_brings_its_page_back(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_many(r"C:\a", 1);
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\a");
+    let folder = if cfg!(windows) { r"C:\a" } else { "/a" };
+    fs.insert_many(folder, 1);
+    let (ws, cx) = setup_workspace(cx, fs, folder);
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &first, "load", loaded(r"C:\a"));
+    wait_until(cx, &first, "load", loaded(folder));
     ws.update_in(cx, |ws, window, cx| {
         ws.open_home_in_background_for_test(window, cx);
         ws.open_recycle_in_background_for_test(window, cx);

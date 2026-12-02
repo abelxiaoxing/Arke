@@ -25,8 +25,11 @@ pub(crate) const SERVER_ACK_TIMEOUT: Duration = Duration::from_millis(2000);
 pub(crate) const CLIENT_TIMEOUT: Duration = Duration::from_millis(3000);
 
 // The transport, the system's own (Windows: a named pipe, `platform/windows/pipe.rs`).
+/// The program another Arke runs, for the uninstaller to tell copies apart.
+#[cfg(windows)]
+pub(crate) use crate::platform::sys::process_exe;
 pub(crate) use crate::platform::sys::{
-    Listener, ask, listen, process_exe, quit_resident_of, resident_exists, send, serve,
+    Listener, ask, listen, quit_resident_of, resident_exists, send, serve,
 };
 
 /// `arke.exe --new-window [path]`: a window of its own even in single window mode.
@@ -383,7 +386,13 @@ mod tests {
     #[test]
     fn protocol_keeps_non_utf8_paths() {
         // A lone surrogate is a valid Windows file name but not valid UTF-8.
+        #[cfg(windows)]
         let raw = crate::platform::sys::os_string_from_wide(&[0x0041, 0xD800, 0x0042]);
+        #[cfg(unix)]
+        let raw = {
+            use std::os::unix::ffi::OsStrExt as _;
+            std::ffi::OsStr::from_bytes(b"A\xff\xfe\xef\xbf\xbdB")
+        };
         let req = Request::Open(OpenRequest {
             path: Some(PathBuf::from(raw)),
             bench: None,

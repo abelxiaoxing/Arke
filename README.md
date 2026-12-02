@@ -2,6 +2,8 @@
 
 <h1 align="center">Arke</h1>
 
+**Linux fork:** Linux development happens on `main`. [Download a Linux build](https://github.com/abelxiaoxing/Arke/releases) or [build and run it yourself](docs/linux.md). The Windows downloads below are from upstream.
+
 <p align="center"><b>A file explorer for Windows that never freezes.</b><br>
 GPU-rendered, written in Rust, one small exe.</p>
 
@@ -404,9 +406,9 @@ when Arke restarts after an update, Arke puts the version you had back and says 
 <details>
 <summary><b>Will there be a Linux or macOS version?</b></summary>
 
-Not yet. `crates/core` is mostly platform-independent, but the parts that make Arke fast on
-Windows (the MFT index, shell integration) are Windows-specific. Tell me in an issue what you'd
-need.
+Linux builds from source and uses native Wayland or X11. See the [Linux guide](docs/linux.md)
+for installation, file operations, desktop integration and the remaining differences from
+Windows. There is no macOS build.
 
 </details>
 
@@ -421,8 +423,8 @@ If Arke won't start, the log is `%LOCALAPPDATA%\Arke\arke.log`.
 
 ## Building from source
 
-You need Windows 10 or 11, the MSVC build tools and rustup; the toolchain version is pinned in
-`rust-toolchain.toml` and installed automatically.
+For Linux, see [Build, run and package](docs/linux.md#build-run-and-package). On Windows you
+need Windows 10 or 11, the MSVC build tools and rustup; `rust-toolchain.toml` pins the toolchain.
 
 ```bash
 cargo arke                     # run
@@ -436,7 +438,7 @@ cargo lint                     # clippy, as strict as CI
 | `crates/core` | Platform-independent model: listing, sorting, filtering, search, index |
 | `crates/formats` | File formats for previews and content search: Office, Markdown, EXIF, text encodings, highlighting |
 | `crates/app` | The GPUI app, and the Windows code that needs it |
-| `crates/platform` | The operating system layer, without the app: file operations, the shell's menus, drives, the Recycle Bin (Windows only so far) |
+| `crates/platform` | The operating system layer: file operations, desktop integration, drives and Trash or Recycle Bin |
 | `crates/ui` | The design system and GPUI widgets: theme, icons, motion, text input, popups |
 | `crates/indexd` | The optional background service (MFT and USN journal) |
 | `crates/notes` | Release notes: the changeset format and the changelogs (the What's new page and xtask) |

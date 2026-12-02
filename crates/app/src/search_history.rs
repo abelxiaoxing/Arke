@@ -154,9 +154,10 @@ fn save(path: &Path, file: &StoredFile) -> Result<(), HistoryError> {
     arke_core::fs::replace_file(path, &tmp, json).map_err(write_err)
 }
 
-/// `%APPDATA%\Arke\search_history.json`, next to the settings (string work only).
+/// `%APPDATA%\Arke\search_history.json`, next to the settings; on Linux in the XDG state
+/// directory (`paths::search_history_file`). String work only.
 pub(crate) fn default_path() -> Option<PathBuf> {
-    crate::paths::roaming_file("search_history.json")
+    crate::paths::search_history_file()
 }
 
 /// Whether `path` is worth remembering: a local or network path, not a server (SFTP, WebDAV) or

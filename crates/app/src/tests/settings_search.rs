@@ -2,6 +2,14 @@
 
 use super::*;
 
+fn autostart_title() -> std::borrow::Cow<'static, str> {
+    if cfg!(target_os = "linux") {
+        t!("settings.autostart_linux")
+    } else {
+        t!("settings.autostart")
+    }
+}
+
 /// A window on `C:\s`, a little shorter than the Files page, with Settings open.
 fn settings_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let fs = FakeFs::new();
@@ -120,9 +128,14 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
     let cases = [
         (0, t!("settings.theme")),
         (1, t!("settings.show_hidden")),
+        #[cfg(windows)]
         (1, t!("settings.fast_copy")),
+        #[cfg(target_os = "linux")]
+        (1, t!("settings.desktop_icons")),
         (2, t!("settings.sort_by")),
-        (3, t!("settings.autostart")),
+        (3, autostart_title()),
+        #[cfg(target_os = "linux")]
+        (3, t!("settings.shortcut_linux")),
         (4, t!("settings.global_search")),
         (5, t!("openwith.title")),
         (6, t!("settings.shortcuts")),
@@ -146,7 +159,12 @@ fn every_page_is_searched(cx: &mut TestAppContext) {
 fn enter_shows_the_page_and_lights_the_setting(cx: &mut TestAppContext) {
     let (ws, cx) = settings_window(cx);
     assert_eq!(target(&ws, cx), (0, None), "Appearance first");
-    let title = t!("settings.fast_recycle").into_owned();
+    let title = if cfg!(windows) {
+        t!("settings.fast_recycle")
+    } else {
+        t!("settings.warn_extension")
+    }
+    .into_owned();
     let found = search(&ws, cx, &title.to_lowercase());
     assert_eq!(found.first(), Some(&(1, title.clone())), "{found:?}");
     assert!(cx.debug_bounds("settings-search-results").is_some());
@@ -193,17 +211,15 @@ fn arrows_pick_a_hit_and_a_click_goes_there(cx: &mut TestAppContext) {
     let lit = (!page_names().contains(&title)).then_some(title);
     assert_eq!(target(&ws, cx), (page, lit));
 
-    let found = search(&ws, cx, &t!("settings.autostart").to_lowercase());
+    let title = autostart_title().into_owned();
+    let found = search(&ws, cx, &title.to_lowercase());
     assert_eq!(found.first().map(|h| h.0), Some(3), "{found:?}");
     let bounds = cx
         .debug_bounds("settings-search-hit 0")
         .expect("the first hit is drawn");
     cx.simulate_click(bounds.center(), gpui::Modifiers::none());
     settle(cx);
-    assert_eq!(
-        target(&ws, cx),
-        (3, Some(t!("settings.autostart").into_owned()))
-    );
+    assert_eq!(target(&ws, cx), (3, Some(title)));
 }
 
 /// Esc empties the box and the page shows again; Esc in the empty box gives the focus back to the

@@ -254,6 +254,10 @@ async fn handle_rsa_hash(handle: &Handle<Client>) -> Option<HashAlg> {
 }
 
 /// Most keys tried from an agent (servers drop the connection after a few failures).
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only Windows asks an agent (see `agent_sign_in`)")
+)]
 const AGENT_MAX_KEYS: usize = 5;
 
 /// Tries the keys of a running SSH agent: Windows' OpenSSH agent, then Pageant.
@@ -274,7 +278,12 @@ async fn agent_sign_in(handle: &mut Handle<Client>, user: &str) -> bool {
     false
 }
 
+/// No SSH agent is asked here yet (Unix agents answer over a socket): the password is.
 #[cfg(not(windows))]
+#[expect(
+    clippy::unused_async,
+    reason = "the Windows one awaits; callers await either"
+)]
 async fn agent_sign_in(_: &mut Handle<Client>, _: &str) -> bool {
     false
 }

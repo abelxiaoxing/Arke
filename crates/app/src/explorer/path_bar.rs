@@ -291,15 +291,23 @@ pub(super) fn list_blocking(
 
 /// Split input into the folder to list and the name prefix. `C:\Users\Pu` -> (`C:\Users\`, `Pu`).
 fn split_input(base: &Path, text: &str) -> Option<(PathBuf, String)> {
-    let text = text.trim().trim_matches('"').replace('/', "\\");
+    let text = text.trim().trim_matches('"');
+    // Windows: `/` is taken for `\`; Unix keeps `/` (`resolve_input`'s rule).
+    let windows = cfg!(windows);
+    let text = if windows {
+        text.replace('/', "\\")
+    } else {
+        text.to_owned()
+    };
+    let separator = if windows { '\\' } else { '/' };
     if text.is_empty() {
         return None;
     }
     // Drive letter only: list the drive root.
-    if text.len() == 2 && text.ends_with(':') {
+    if windows && text.len() == 2 && text.ends_with(':') {
         return Some((PathBuf::from(format!("{text}\\")), String::new()));
     }
-    match text.rfind('\\') {
+    match text.rfind(separator) {
         Some(i) => {
             let dir = arke_core::path::resolve_input(base, &text[..=i])?;
             Some((dir, text[i + 1..].to_owned()))
@@ -345,6 +353,12 @@ fn matching<'a>(names: impl IntoIterator<Item = (&'a str, bool)>, prefix: &str) 
 }
 
 impl Explorer {
+    /// The folder relative input starts from. Home has no listing; use the platform root.
+    pub(super) fn path_input_base(&self) -> &Path {
+        self.display_path()
+            .unwrap_or_else(|| Path::new(if cfg!(windows) { r"C:\" } else { "/" }))
+    }
+
     /// A path is being typed in the path bar.
     #[cfg(test)]
     pub(crate) const fn editing_path_for_test(&self) -> bool {
@@ -631,10 +645,7 @@ impl Explorer {
     pub(super) fn refresh_suggestions(&mut self, cx: &mut Context<Self>) {
         let text = self.path_bar.input.read(cx).text().to_owned();
         let expanded = self.services.shell.expand_env(&text);
-        let base = self
-            .display_path()
-            .map_or_else(|| PathBuf::from("C:\\"), Path::to_path_buf);
-        let Some((dir, prefix)) = split_input(&base, &expanded) else {
+        let Some((dir, prefix)) = split_input(self.path_input_base(), &expanded) else {
             self.path_bar.suggest.items.clear();
             self.path_bar.suggest.highlighted = None;
             cx.notify();
@@ -672,15 +683,15 @@ impl Explorer {
         self.path_bar.suggest.chosen()
     }
 
-    /// Tab: complete the selected suggestion (or the first) and append `\` for the next level.
+    /// Tab: complete the selected suggestion (or the first) and start the next component.
     fn complete_suggestion(&mut self, cx: &mut Context<Self>) {
         let ix = self.path_bar.suggest.highlighted.unwrap_or(0);
-        let Some((_, path)) = self.path_bar.suggest.items.get(ix).cloned() else {
+        let Some((_, path)) = self.path_bar.suggest.items.get(ix) else {
             return;
         };
         let mut text = path.display().to_string();
-        if !text.ends_with('\\') {
-            text.push('\\');
+        if !text.ends_with(std::path::MAIN_SEPARATOR) {
+            text.push(std::path::MAIN_SEPARATOR);
         }
         // Already completed: Tab moves on instead of repeating it.
         if self.path_bar.input.read(cx).text() == text {

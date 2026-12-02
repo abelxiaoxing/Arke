@@ -66,6 +66,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::core::PCWSTR;
 
+use crate::locales::{is_language, locale_for};
 use crate::types::WindowRef;
 
 /// `GetDriveTypeW`: a fixed disk.
@@ -526,39 +527,6 @@ pub fn long_tempdir(prefix: &str) -> tempfile::TempDir {
         .prefix(prefix)
         .tempdir_in(long_temp_dir())
         .unwrap()
-}
-
-fn locale_for(system: &str) -> &'static str {
-    let lower = system.to_ascii_lowercase();
-    // Traditional first: "zh-Hant-CN" style names would otherwise look Simplified.
-    if lower.starts_with("zh-tw")
-        || lower.starts_with("zh-hk")
-        || lower.starts_with("zh-mo")
-        || lower.contains("hant")
-    {
-        "zh-TW"
-    } else if lower == "zh" || lower.starts_with("zh-") || lower.starts_with("zh_") {
-        // zh-CN, zh-SG, zh-Hans-*, and plain zh default to Simplified.
-        "zh-CN"
-    } else if is_language(&lower, "ja") {
-        "ja"
-    } else if is_language(&lower, "de") {
-        "de"
-    } else if is_language(&lower, "es") {
-        "es"
-    } else if is_language(&lower, "pt") {
-        // Portugal's Portuguese reads Brazilian text far better than English.
-        "pt-BR"
-    } else {
-        "en"
-    }
-}
-
-/// Whether the lower-case locale name is `code` itself or one of its regions (`de`, `de-AT`).
-fn is_language(lower: &str, code: &str) -> bool {
-    lower
-        .strip_prefix(code)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_']))
 }
 
 /// The device behind a drive letter (`\Device\Floppy0`, `\Device\HarddiskVolume3`...), from the

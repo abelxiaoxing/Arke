@@ -46,7 +46,7 @@ pub(crate) enum Col {
     Size,
     /// The extension alone ("jpg"), for when Type names it in words.
     Extension,
-    /// R/H/S/A letters.
+    /// Unix permissions on Linux, R/H/S/A letters on Windows.
     Attributes,
     /// Where a symlink or junction points.
     LinkTarget,
@@ -113,6 +113,7 @@ impl Col {
             Self::Type => t!("col.type"),
             Self::Size => t!("col.size"),
             Self::Extension => t!("col.extension"),
+            Self::Attributes if cfg!(target_os = "linux") => t!("col.permissions"),
             Self::Attributes => t!("col.attributes"),
             Self::LinkTarget => t!("col.link_target"),
             Self::Location => t!("col.location"),
@@ -188,6 +189,7 @@ impl Col {
             Self::Type => theme::col_type(),
             Self::Size => theme::col_size(),
             Self::Extension => theme::col_extension(),
+            Self::Attributes if cfg!(target_os = "linux") => theme::scaled_px(148.),
             Self::Attributes => theme::col_attributes(),
             Self::LinkTarget => theme::col_link_target(),
             Self::Location => theme::col_location(),
@@ -402,6 +404,10 @@ pub(crate) fn apply(settings: &Settings) {
         (&SHOW_LINK_TARGET, settings.show_link_target),
     ] {
         changed |= slot.swap(value, Ordering::Relaxed) != value;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        changed |= crate::platform::linux::icons::apply(settings.desktop_icons);
     }
     SINGLE_CLICK.store(settings.single_click, Ordering::Relaxed);
     POINT_TO_SELECT.store(settings.point_to_select, Ordering::Relaxed);

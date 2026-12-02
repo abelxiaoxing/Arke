@@ -25,6 +25,7 @@ use crate::media::{MediaKey, MediaKind};
 use crate::shell::WindowRef;
 use crate::shell::{
     ClipboardFiles, FileOp, KnownFolder, OpOutcome, Place, PlaceKind, Shell, ShellError,
+    ShellMenuLoad,
 };
 use crate::workspace::{CloseTab, NewTab, Workspace};
 
@@ -67,6 +68,7 @@ mod properties_card;
 mod properties_lost;
 mod properties_window;
 mod quick_look;
+#[cfg(windows)]
 mod quick_look_video;
 mod quiet_toasts;
 mod quiet_update;
@@ -147,6 +149,7 @@ type SelectCallback = Box<dyn Fn(Vec<Arc<str>>) + Send>;
 /// real is ever drawn or closed. Every command it gets is kept, with its session; a test can send
 /// a session reports of its own ([`FakeVideoHost::report`]) and see whether Quick Look gave up on
 /// it ([`FakeVideoHost::abandoned`]).
+#[cfg(windows)]
 #[derive(Default)]
 struct FakeVideoHost {
     commands: Arc<Mutex<Vec<(u64, crate::video_host::Command)>>>,
@@ -156,12 +159,14 @@ struct FakeVideoHost {
 }
 
 /// A session of [`FakeVideoHost`]: its id, where its reports go, and its abandoned flag.
+#[cfg(windows)]
 type FakeVideoSession = (
     u64,
     flume::Sender<crate::video_host::Report>,
     Arc<std::sync::atomic::AtomicBool>,
 );
 
+#[cfg(windows)]
 impl FakeVideoHost {
     fn open(&self, path: &Path) -> Option<crate::video_host::VideoSession> {
         use crate::video_host::{Command, PlayState, Report, VideoSession};
@@ -286,6 +291,7 @@ struct FakeShell {
     /// Files asked for their details; ones named `silent*` have none.
     detail_reads: Mutex<Vec<PathBuf>>,
     /// Videos played in Quick Look (`Shell::open_video`), by the fake host below.
+    #[cfg(windows)]
     videos: FakeVideoHost,
     /// Icon files asked for an icon (file, index, size); only `.ico` files have one.
     resource_icons: Mutex<Vec<(PathBuf, i32, u32)>>,
@@ -296,6 +302,8 @@ struct FakeShell {
     background_menus: Mutex<Vec<Vec<PathBuf>>>,
     /// Each menu read gets a new session, starting at 7.
     shell_sessions: std::sync::atomic::AtomicU64,
+    /// Offer only `extra_menu`, as a desktop that may have no actions for the selection.
+    optional_menu: bool,
     /// While set, reading the whole Windows menu waits for a message on it (a slow menu).
     menu_gate: Mutex<Option<flume::Receiver<()>>>,
     /// Whether each whole Windows menu read asked for Shift's extra commands.
@@ -989,16 +997,35 @@ impl Shell for FakeShell {
             || self.virtual_clipboard.lock().is_some()
     }
 
+    #[cfg(target_os = "linux")]
+    fn same_drag_mount(&self, sources: &[PathBuf], dest: &Path) -> bool {
+        // FakeFs has a single POSIX root, independent of the host’s mounted disks.
+        dest.is_absolute() && sources.iter().all(|p| p.is_absolute())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn cached_media_local(&self, path: &Path) -> Option<bool> {
+        path.is_absolute().then_some(true)
+    }
+
     fn is_local_disk(&self, path: &Path) -> bool {
         assert!(
             !arke_core::fs::is_ui_thread(),
             "is_local_disk called on the UI thread"
         );
-        path.starts_with(r"C:\")
+        path.starts_with(r"C:\") || cfg!(unix) && path.is_absolute()
     }
 
     fn is_fixed_disk(&self, path: &Path) -> bool {
         self.is_local_disk(path)
+    }
+
+    fn shell_menu_load(&self) -> ShellMenuLoad {
+        if self.optional_menu {
+            ShellMenuLoad::WhenAvailable
+        } else {
+            ShellMenuLoad::Prefetch
+        }
     }
 
     fn shell_menu(
@@ -1035,22 +1062,26 @@ impl Shell for FakeShell {
         let item = |id, label: &str| verb_item(id, label, None);
         // "Open" and "Copy" duplicate Arke's own items (matched by verb), so they're dropped
         // along with the extra separator.
-        let mut entries = vec![
-            verb_item(4, "Open", Some("open")),
-            E::Separator,
-            item(1, "Compress with 7-Zip"),
-            E::Separator,
-            E::Submenu {
-                access: None,
-                label: "Send to".into(),
-                enabled: true,
-                icon: None,
-                children: vec![item(2, "Desktop"), item(3, "Mail recipient")],
-                lazy: None,
-            },
-            E::Separator,
-            verb_item(5, "Copy", Some("Copy")),
-        ];
+        let mut entries = if self.optional_menu {
+            Vec::new()
+        } else {
+            vec![
+                verb_item(4, "Open", Some("open")),
+                E::Separator,
+                item(1, "Compress with 7-Zip"),
+                E::Separator,
+                E::Submenu {
+                    access: None,
+                    label: "Send to".into(),
+                    enabled: true,
+                    icon: None,
+                    children: vec![item(2, "Desktop"), item(3, "Mail recipient")],
+                    lazy: None,
+                },
+                E::Separator,
+                verb_item(5, "Copy", Some("Copy")),
+            ]
+        };
         entries.extend(self.extra_menu.lock().iter().cloned());
         entries.extend(
             self.lazy_submenus
@@ -1348,6 +1379,8 @@ impl Shell for FakeShell {
         crate::shell::FileDetails {
             accessed: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
             size_on_disk: Some(8192),
+            #[cfg(target_os = "linux")]
+            unix: None,
         }
     }
 
@@ -1566,6 +1599,7 @@ impl Shell for FakeShell {
         }))
     }
 
+    #[cfg(windows)]
     fn open_video(&self, path: &Path, _max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
         self.videos.open(path)
     }

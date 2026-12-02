@@ -11,6 +11,11 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[[bin]]
+name = "arke-file-helper"
+path = "src/bin/arke-file-helper.rs"
+required-features = ["portable-helper"]
+
 [dependencies]
 arke-core.workspace = true
 arke-remote.workspace = true
@@ -24,7 +29,7 @@ thiserror.workspace = true
 # The temp folders of `test-support`
 tempfile = { workspace = true, optional = true }
 
-# Only the Windows layer exists so far (`windows.rs`); Linux and macOS will add theirs beside it.
+# The Windows layer (`windows.rs`).
 [target.'cfg(windows)'.dependencies]
 windows-core.workspace = true
 # Packaged apps' manifests, for which items their context menu commands are for (#278)
@@ -124,6 +129,20 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+# Linux: local time and the free space of a mount (`linux/time.rs`, `linux/mounts.rs`) are the C
+# library's; `file:` URLs for applications that take them (`linux/desktop.rs`).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+percent-encoding.workspace = true
+tempfile.workspace = true
+# The session bus: the desktop's portals (its "Open with" dialog).
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Remembered remote passwords: the desktop's Secret Service, using the same runtime as GPUI.
+oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
+futures-lite = "2"
+# The X11 clipboard (files as text/uri-list), the connection of Arke's own.
+x11rb = { version = "0.13.1", default-features = false }
+
 [dev-dependencies]
 tempfile.workspace = true
 # The Recycle Bin usage tests read a fake file system (FakeFs)
@@ -135,6 +154,8 @@ workspace = true
 features = ["Win32_System_Diagnostics_ToolHelp"]
 
 [features]
+# Only built when packaging the Linux AppImage; not installed as a privileged service.
+portable-helper = []
 # What the app's tests use: temp folders under the long temp path, setting a file's times, the
 # helper processes' checks
 test-support = ["dep:tempfile"]

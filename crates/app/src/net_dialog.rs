@@ -8,11 +8,10 @@
 //! - **Remote sign-in**: an SFTP or WebDAV location that needs a password, a key passphrase or
 //!   a host key confirmation.
 //!
-//! The password lives only in this dialog's input and the one call that submits it: never logged,
-//! never in settings, not copyable. With "Remember" checked it goes to Windows Credential Manager
-//! (same as the Windows prompt); Arke stores nothing. Connecting runs in the background and errors
-//! are shown in the dialog for another try. SMB connections last for this sign-in only (no
-//! "reconnect at sign-in"); the dialog can hand off to the Windows dialog for that.
+//! An accepted password is kept in memory for this session, never logged or written to settings.
+//! "Remember" also asks the system credential store to keep it. Connecting runs in the background;
+//! authentication errors stay in the dialog for another try. SMB connections last for this sign-in
+//! only; the dialog can hand off to the Windows wizard to reconnect at sign-in.
 //!
 //! SSH host keys: on the first connection the dialog shows the server's fingerprint and connects
 //! only after "Trust and connect". A key that changed since is shown as a warning in the danger
@@ -62,8 +61,12 @@ pub(crate) enum NetDialogKind {
 pub(crate) enum NetDialogEvent {
     /// Connected
     Connected,
-    /// Connected to an SFTP or WebDAV server; `save` adds it to the sidebar.
-    RemoteConnected { place: RemotePlace, save: bool },
+    /// Connected to an SFTP or WebDAV server, independently of whether its password was saved.
+    RemoteConnected {
+        place: RemotePlace,
+        add_to_sidebar: bool,
+        credentials_not_saved: bool,
+    },
     /// Canceled or closed
     Closed,
     /// Use the Windows "Map network drive" dialog instead
@@ -130,7 +133,12 @@ impl NetDialog {
         let host = cx.new(|cx| TextInput::new(t!("net.host_hint").to_string(), cx));
         let port = cx.new(|cx| TextInput::new("22", cx));
         let path = cx.new(|cx| TextInput::new("/", cx));
-        let key_file = cx.new(|cx| TextInput::new(r"C:\Users\me\.ssh\id_ed25519", cx));
+        let key_hint = if cfg!(target_os = "linux") {
+            "/home/me/.ssh/id_ed25519"
+        } else {
+            r"C:\Users\me\.ssh\id_ed25519"
+        };
+        let key_file = cx.new(|cx| TextInput::new(key_hint, cx));
         let user = cx.new(|cx| TextInput::new(t!("net.user_hint").to_string(), cx));
         let password = cx.new(|cx| {
             let mut input = TextInput::new("", cx);
@@ -378,7 +386,7 @@ impl NetDialog {
             drive: self.letter,
             // No user name means the current Windows identity.
             credentials: (!user.is_empty()).then_some((user, password)),
-            remember: self.remember,
+            remember: cfg!(windows) && self.remember,
         };
         self.busy = true;
         self.error = None;
@@ -481,7 +489,7 @@ impl NetDialog {
             remotes.set_key_file(&target, key);
             let _ = tx.send(remotes.sign_in(&target, secret, remember));
         });
-        let save = matches!(self.kind, NetDialogKind::Map { .. });
+        let add_to_sidebar = matches!(self.kind, NetDialogKind::Map { .. });
         cx.spawn(async move |this, cx| {
             let result = rx
                 .recv_async()
@@ -490,7 +498,7 @@ impl NetDialog {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
-                    Ok(entry) => {
+                    Ok(signed_in) => {
                         this.clear_password(cx);
                         // Remember the consent only once it led to a working sign-in.
                         if url.scheme == Scheme::Dav && this.remotes.insecure_allowed(&url) {
@@ -500,7 +508,7 @@ impl NetDialog {
                             });
                         }
                         // A file was named: open the folder it's in.
-                        let folder = if entry.is_dir_like() {
+                        let folder = if signed_in.entry.is_dir_like() {
                             url.clone()
                         } else {
                             url.parent().unwrap_or_else(|| url.clone())
@@ -510,7 +518,8 @@ impl NetDialog {
                                 url: folder.to_path(),
                                 key_file,
                             },
-                            save,
+                            add_to_sidebar,
+                            credentials_not_saved: signed_in.save_failed,
                         });
                     }
                     Err(RemoteError::HostKeyUnknown(key)) => {
@@ -1011,7 +1020,7 @@ impl Render for NetDialog {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.submit(cx))),
         )
         .danger(ok_danger)
-        .when(is_map && !remote, |d| {
+        .when(cfg!(windows) && is_map && !remote, |d| {
             d.child(
                 Link::new("net-system-dialog", t!("net.use_system").into_owned())
                     .key_stop()
@@ -1036,20 +1045,23 @@ impl Render for NetDialog {
             .when(crate::a11y::active(), |d| {
                 d.child(crate::a11y::end_label_scope())
             })
-            .child(
-                Checkbox::new(
-                    "net-remember",
-                    t!("net.remember").into_owned(),
-                    self.remember,
+            .when(remote || cfg!(windows), |d| {
+                let label = if cfg!(target_os = "linux") {
+                    t!("net.remember_keyring")
+                } else {
+                    t!("net.remember")
+                };
+                d.child(
+                    Checkbox::new("net-remember", label.into_owned(), self.remember)
+                        .key_stop()
+                        .on_toggle(move |want, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.remember = want;
+                                cx.notify();
+                            });
+                        }),
                 )
-                .key_stop()
-                .on_toggle(move |want, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.remember = want;
-                        cx.notify();
-                    });
-                }),
-            )
+            })
             .children(self.render_host_key())
             .children(self.render_insecure())
             .children(self.error.clone().map(error_line))

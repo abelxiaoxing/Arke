@@ -28,7 +28,7 @@ use crate::shell::WindowRef;
 use crate::shell::{
     ClipboardFiles, CloudPin, CloudScan, DragImage, DragImageRequest, DragOutEnd, FileOp, Found,
     ItemFailure, Landing, NetConnect, OpOutcome, OpProgress, PdfRender, PickRequest, Place, Placed,
-    RecycledItem, Seen, SettledOp, Shell, ShellError, ShellMenu, Undo,
+    RecycledItem, Seen, SettledOp, Shell, ShellError, ShellMenu, ShellMenuLoad, Undo,
 };
 
 /// Largest file opened from a server (it is downloaded first).
@@ -66,14 +66,8 @@ impl Sink<'_> {
 }
 
 /// Name free in `taken` (lowercase names), Explorer style: `a (2).txt`, `folder (2)`.
-pub(crate) fn free_name(name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
-    let exists = |n: &str| taken.contains(n);
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !is_dir && !stem.is_empty() => {
-            arke_core::path::unique_file_name(stem, ext, exists)
-        }
-        _ => arke_core::path::unique_name(name, exists),
-    }
+fn free_name(name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
+    arke_core::path::unique_item_name(name, is_dir, |n| taken.contains(&n.to_lowercase()))
 }
 
 /// Local size of a file or folder tree (links are not followed into).
@@ -589,9 +583,8 @@ impl arke_remote::dav::Transport for NoHttp {
     }
 }
 
-/// The app's remote hub: host keys in `%APPDATA%\Arke\known_hosts`, downloads
-/// under `%TEMP%\Arke\remote`, passwords in Credential Manager. Applies the saved locations' key
-/// files. Touches no network.
+/// The app's remote hub: trusted host keys, a download cache, and the system credential store.
+/// Applies the saved locations' key files without contacting their servers.
 pub(crate) fn start(
     store: &gpui::Entity<crate::settings::SettingsStore>,
     cx: &gpui::App,
@@ -1228,6 +1221,14 @@ impl Shell for RemoteShell {
     fn clipboard_has_files(&self) -> bool {
         self.inner.clipboard_has_files()
     }
+    #[cfg(target_os = "linux")]
+    fn same_drag_mount(&self, sources: &[PathBuf], dest: &Path) -> bool {
+        self.inner.same_drag_mount(sources, dest)
+    }
+    #[cfg(target_os = "linux")]
+    fn cached_media_local(&self, path: &Path) -> Option<bool> {
+        self.inner.cached_media_local(path)
+    }
     fn is_local_disk(&self, path: &Path) -> bool {
         remote(path).is_none() && self.inner.is_local_disk(path)
     }
@@ -1265,6 +1266,11 @@ impl Shell for RemoteShell {
         }
         self.inner.media_details(path)
     }
+    fn verifies_copies(&self) -> bool {
+        self.inner.verifies_copies()
+    }
+
+    #[cfg(windows)]
     fn open_video(&self, path: &Path, max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
         if remote(path).is_some() {
             return None;
@@ -1293,8 +1299,8 @@ impl Shell for RemoteShell {
         }
         self.inner.shell_menu(paths, background, extended)
     }
-    fn shell_menu_prefetch(&self) -> bool {
-        self.inner.shell_menu_prefetch()
+    fn shell_menu_load(&self) -> ShellMenuLoad {
+        self.inner.shell_menu_load()
     }
     fn invoke_shell_menu(
         &self,
@@ -1751,12 +1757,15 @@ mod tests {
     }
 
     /// Sets all of a file's times to `when`.
+    #[cfg(windows)]
     fn age(path: &Path, when: SystemTime) {
         crate::platform::sys::set_file_times(path, when).unwrap();
     }
 
     /// At start, old staging folders and old downloads go; recent ones, a download open in a
-    /// program and folders Arke doesn't make stay (#529).
+    /// program and folders Arke doesn't make stay (#529). Ages files by setting their times,
+    /// which only the Windows shell does.
+    #[cfg(windows)]
     #[test]
     fn old_copies_are_pruned_and_recent_or_open_ones_kept() {
         let dir = tempfile::Builder::new()

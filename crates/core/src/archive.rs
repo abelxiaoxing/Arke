@@ -297,6 +297,13 @@ const SUFFIXES: &[(&str, ArchiveKind)] = &[
 ];
 
 /// Most volumes looked for in a multi-volume RAR set.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Windows libarchive reader asks for a set's volumes"
+    )
+)]
 const MAX_VOLUMES: u32 = 9999;
 
 /// Case-insensitive suffix match (`get` avoids slicing inside a multibyte char).
@@ -347,6 +354,13 @@ fn rar_part(stem: &str) -> Option<RarPart> {
 /// Every volume of the RAR set starting at `first` (`x.part1.rar`, `x.part2.rar`... or the older
 /// `x.rar`, `x.r00`, `x.r01`...), in order and stopping at the first missing one. Just `first` for a
 /// single-volume archive.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Windows libarchive reader asks for a set's volumes"
+    )
+)]
 fn rar_volumes(first: &Path) -> Vec<PathBuf> {
     let mut out = vec![first.to_path_buf()];
     let Some(name) = first.file_name().and_then(|n| n.to_str()) else {
@@ -2281,6 +2295,7 @@ mod tests {
     }
 
     /// One pax record (`LEN key=value\n`, where LEN counts the whole record).
+    #[cfg(windows)]
     fn pax_record(key: &str, value: &str) -> Vec<u8> {
         let body = format!(" {key}={value}\n");
         let mut len = body.len() + 1;
@@ -2293,6 +2308,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     enum Item<'a> {
         Dir(&'a str),
         File(&'a str, &'a [u8]),
@@ -2300,6 +2316,7 @@ mod tests {
     }
 
     /// A pax tar whose names are UTF-8 pax records (what tar.exe and libarchive read as Unicode).
+    #[cfg(windows)]
     fn write_pax_tar(path: &Path, items: &[Item<'_>]) {
         let mut builder = tar::Builder::new(File::create(path).unwrap());
         for item in items {
@@ -2335,6 +2352,7 @@ mod tests {
         builder.into_inner().unwrap().flush().unwrap();
     }
 
+    #[cfg(windows)]
     fn sample_pax_tar(path: &Path, extra_files: usize) {
         let bodies: Vec<(String, Vec<u8>)> = (0..extra_files)
             .map(|i| (format!("bulk/file_{i}.txt"), vec![b'x'; 10_000]))

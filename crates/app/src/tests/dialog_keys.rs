@@ -4,6 +4,8 @@
 
 use super::*;
 
+const DIR: &str = if cfg!(windows) { r"C:\d" } else { "/d" };
+
 /// Releases `key`, which `simulate_keystrokes` (a press only) doesn't send.
 pub(super) fn release(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).unwrap();
@@ -19,12 +21,12 @@ pub(super) fn release(cx: &mut VisualTestContext, key: &'static str) {
 /// A folder of `a.txt` and `b.txt`, the cursor on `a.txt`.
 fn folder(cx: &mut TestAppContext) -> (Entity<Explorer>, Arc<FakeShell>, &mut VisualTestContext) {
     let fs = FakeFs::new();
-    let dir_path = Path::new(r"C:\d");
+    let dir_path = Path::new(DIR);
     fs.insert_dir(dir_path, vec![file("a.txt", 1), file("b.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\d");
-    wait_until(cx, &view, "load", loaded(r"C:\d"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), DIR);
+    wait_until(cx, &view, "load", loaded(DIR));
     wait_watcher(&fs, dir_path);
     (view, shell, cx)
 }
@@ -39,7 +41,7 @@ fn quick_look_open(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> bool 
 
 fn purged_a() -> [FileOp; 1] {
     [FileOp::Delete {
-        paths: vec![PathBuf::from(r"C:\d\a.txt")],
+        paths: vec![Path::new(DIR).join("a.txt")],
         recycle: false,
     }]
 }
@@ -142,4 +144,106 @@ fn y_confirms_and_n_cancels_the_permanent_delete(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-delete y");
     wait_until(cx, &view, "purged", |v| names(v) == ["b.txt"]);
     assert_eq!(shell.ops(), purged_a());
+}
+
+#[cfg(target_os = "linux")]
+mod shell {
+    use arke_platform::linux::fsops::{Conflict, Decision};
+
+    use super::*;
+    use crate::shell_prompts::{Answer, Prompt};
+
+    fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+        let fs = FakeFs::new();
+        fs.insert_dir(DIR, vec![file("a.txt", 1)]);
+        let (workspace, cx) = setup_workspace(cx, fs, DIR);
+        let view = workspace.update(cx, |ws, _| ws.active_view().clone());
+        wait_until(cx, &view, "load", loaded(DIR));
+        (workspace, cx)
+    }
+
+    fn ask(
+        ws: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        question: Prompt,
+    ) -> flume::Receiver<Answer> {
+        let (reply, answer) = flume::bounded(1);
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| ws.open_prompt(question, reply, window, cx));
+        });
+        cx.run_until_parked();
+        answer
+    }
+
+    #[gpui::test]
+    fn queued_conflict_waits_for_the_password_and_answers_its_own_job(cx: &mut TestAppContext) {
+        let (ws, cx) = open(cx);
+        let password = ask(
+            &ws,
+            cx,
+            Prompt::Password {
+                reason: "Copy".into(),
+            },
+        );
+        let conflict = ask(
+            &ws,
+            cx,
+            Prompt::Conflict(Conflict {
+                source: "/a/docs".into(),
+                target: "/b/docs".into(),
+                source_is_dir: true,
+                target_is_dir: true,
+            }),
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(password.try_recv(), Err(flume::TryRecvError::Empty));
+        cx.simulate_input("typed secret");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            password.try_recv(),
+            Ok(Answer::Password("typed secret".into()))
+        );
+        cx.simulate_keystrokes("enter");
+        assert_eq!(conflict.try_recv(), Err(flume::TryRecvError::Empty));
+        assert!(cx.debug_bounds("shell-prompt-replace").is_none());
+        cx.simulate_keystrokes("tab enter");
+        release(cx, "enter");
+        click_drawn(cx, "shell-prompt-merge");
+        assert_eq!(
+            conflict.try_recv(),
+            Ok(Answer::Decision {
+                decision: Decision::Merge,
+                all: true,
+            })
+        );
+    }
+
+    #[gpui::test]
+    fn cancel_discards_the_password_and_open_with_returns_the_chosen_app(cx: &mut TestAppContext) {
+        let (ws, cx) = open(cx);
+        let password = ask(
+            &ws,
+            cx,
+            Prompt::Password {
+                reason: "Copy".into(),
+            },
+        );
+        cx.simulate_input("discard me");
+        cx.simulate_keystrokes("tab enter");
+        release(cx, "enter");
+        assert_eq!(password.try_recv(), Ok(Answer::Closed));
+        let chooser = ask(
+            &ws,
+            cx,
+            Prompt::ChooseApp {
+                name: "a.txt".into(),
+                apps: vec!["Viewer".into(), "Viewer".into()],
+                kind: "text/plain".into(),
+            },
+        );
+        click_drawn(cx, "shell-prompt-always");
+        click_drawn(cx, "shell-prompt-app-1");
+        assert_eq!(chooser.try_recv(), Ok(Answer::App(1, true)));
+    }
 }

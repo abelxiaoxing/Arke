@@ -6,11 +6,11 @@
 use super::*;
 use crate::shell::{Landing, Placed, SettledOp, Undo};
 
-const SRC: &str = r"C:\src";
-const USB: &str = r"C:\usb";
+const SRC: &str = "C:/src";
+const USB: &str = "C:/usb";
 
 fn tagged() -> PathBuf {
-    PathBuf::from(r"C:\src\tagged.txt")
+    PathBuf::from("C:/src/tagged.txt")
 }
 
 fn settled(shell: &FakeShell) -> Vec<SettledOp> {
@@ -30,7 +30,7 @@ fn transfer_both<'a>(
     shell.lose_properties.lock().push(tagged());
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(shell), SRC);
     wait_until(cx, &view, "load", loaded(SRC));
-    let sources = vec![PathBuf::from(r"C:\src\plain.txt"), tagged()];
+    let sources = vec![PathBuf::from("C:/src/plain.txt"), tagged()];
     view.update(cx, |v, cx| {
         v.run_transfer(sources, PathBuf::from(USB), is_move, cx);
     });
@@ -98,7 +98,7 @@ fn properties_lost_asks_then_copies_just_that_without_them(cx: &mut TestAppConte
         last,
         Some((
             "op.copy",
-            Undo::Remove(vec![PathBuf::from(r"C:\usb\tagged.txt")])
+            Undo::Remove(vec![PathBuf::from("C:/usb/tagged.txt")])
         )),
         "the copy made again is recorded for Ctrl+Z"
     );

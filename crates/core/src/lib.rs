@@ -120,6 +120,7 @@ pub mod link;
 pub mod loader;
 pub mod media_info;
 pub mod model;
+pub mod name;
 pub mod net;
 pub mod path;
 pub mod pdf_text;

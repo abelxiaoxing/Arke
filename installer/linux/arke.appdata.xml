@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>arke</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>Arke</name>
+  <summary>A fast file explorer</summary>
+  <description>
+    <p>Arke is a keyboard-first file manager with tabs, a tree sidebar and a path bar that searches as you type. One binary speaks both Wayland and X11.</p>
+  </description>
+  <launchable type="desktop-id">arke.desktop</launchable>
+  <provides>
+    <binary>arke</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>FileTools</category>
+    <category>FileManager</category>
+  </categories>
+  <releases>
+    <release version="@@VERSION@@" date="@@DATE@@"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -9,8 +9,8 @@
 //!   (`arke_core::design`, #365); one without falls back to its type's icon.
 //! - System icons: 1 background thread (COM STA), only for `.exe`, `.lnk`, `.ico`, and folders'
 //!   custom icons from their `desktop.ini` (#274).
-//! - Both only on local fixed drives (cached per drive letter; the check itself runs in the
-//!   background).
+//! - On local disks: Windows probes drive letters in the background; Linux uses the places
+//!   worker's mount snapshot, so a nested network mount is not mistaken for its local parent.
 //! - The visible tab calls [`MediaStore::want`] every frame with visible items first; requests
 //!   scrolled away are dropped before work starts (`arke_core::loader`).
 //! - Decoded images have a small budget: least recently used ones are freed and removed from the GPU
@@ -893,6 +893,9 @@ impl MediaStore {
     /// probed on the UI thread).
     pub(crate) fn media_allowed(&mut self, dir: &Path) -> bool {
         let Some(root) = drive_root(dir) else {
+            #[cfg(target_os = "linux")]
+            return self.services.shell.cached_media_local(dir) == Some(true);
+            #[cfg(not(target_os = "linux"))]
             return false;
         };
         if let Some(&local) = self.local_disk.get(&root) {
@@ -921,6 +924,9 @@ impl MediaStore {
         match drive_root(dir) {
             // Drive letter: probed and not local (mapped network drive)
             Some(root) => self.local_disk.get(&root) == Some(&false),
+            #[cfg(target_os = "linux")]
+            None => self.services.shell.cached_media_local(dir) == Some(false),
+            #[cfg(not(target_os = "linux"))]
             // \\server\share is always remote
             None => matches!(
                 dir.components().next(),

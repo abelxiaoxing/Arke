@@ -1,5 +1,5 @@
-//! Global search ("this PC" scope): the index is built only when enabled in settings (off by
-//! default).
+//! Global search ("this PC" scope). Linux queries the system's plocate database; Windows
+//! builds the following index when enabled in Settings (off by default).
 //!
 //! - Indexes local fixed drives (no network or removable drives), stored at
 //!   `%LOCALAPPDATA%\Arke\index.bin`.
@@ -115,6 +115,37 @@ pub(crate) fn indexed_tree(
     None
 }
 
+/// The state of `plocate`, the Linux index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
+pub(crate) enum Plocate {
+    /// Off, or not this platform.
+    Off,
+    /// Probing the executable and its database in the background.
+    Checking,
+    /// Ready to ask.
+    Ready,
+    /// The executable or its database is unavailable.
+    Missing,
+}
+
+/// An item's facts for the ranker: the file system's, hidden by a dot.
+#[cfg(target_os = "linux")]
+fn stat_of(path: &std::path::Path) -> Option<arke_core::rank::Stat> {
+    let meta = std::fs::symlink_metadata(arke_core::name::decode_path(path)).ok()?;
+    let hidden = path
+        .file_name()
+        .is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
+    let is_dir = meta.is_dir();
+    let modified = meta.modified().ok();
+    Some(arke_core::rank::Stat {
+        is_dir,
+        size: if is_dir { 0 } else { meta.len() },
+        modified,
+        hidden,
+    })
+}
+
 /// Index of one network location.
 pub(crate) struct NetIndex {
     pub(crate) root: PathBuf,
@@ -142,6 +173,9 @@ pub(crate) struct GlobalSearch {
     cache: Option<PathBuf>,
     enabled: bool,
     service: Option<Arc<IndexService>>,
+    /// Linux: the local index is `plocate`'s (nothing of Arke's runs); `service` stays `None`.
+    #[cfg(target_os = "linux")]
+    pub(crate) plocate: Plocate,
     pub(crate) status: IndexStatus,
     /// Whether the background service is installed (`None`: not asked yet)
     pub(crate) service_installed: Option<bool>,
@@ -176,6 +210,8 @@ impl GlobalSearch {
         let entity = cx.new(|cx| {
             let sub = cx.observe(&settings, |this: &mut Self, _, cx| this.sync(cx));
             let mut this = Self {
+                #[cfg(target_os = "linux")]
+                plocate: Plocate::Off,
                 net: Vec::new(),
                 skip_build_dirs: SettingsStore::global(cx)
                     .read(cx)
@@ -254,6 +290,12 @@ impl GlobalSearch {
     fn sync(&mut self, cx: &mut Context<Self>) {
         let settings = &SettingsStore::global(cx).read(cx).settings;
         let want = settings.global_search;
+        #[cfg(target_os = "linux")]
+        if matches!(self.roots, Roots::LocalDrives) {
+            // The distribution's updatedb controls both the mount scope and exclusions.
+            self.set_enabled(want, cx);
+            return;
+        }
         let skip = settings.search_skip_build_dirs;
         let scope = (
             settings.search_skipped_drives.clone(),
@@ -292,6 +334,10 @@ impl GlobalSearch {
             }
         }
         self.sync_net(&want_net, cx);
+        self.set_enabled(want, cx);
+    }
+
+    fn set_enabled(&mut self, want: bool, cx: &mut Context<Self>) {
         if want == self.enabled {
             return;
         }
@@ -299,6 +345,10 @@ impl GlobalSearch {
         // Off: dropping the service stops the walk and the watcher.
         self.service = None;
         self.worker = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.plocate = Plocate::Off;
+        }
         self.status = IndexStatus::default();
         self.publish_services();
         if want {
@@ -308,6 +358,28 @@ impl GlobalSearch {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        // Linux: `plocate`'s database is the index; there is nothing to walk or to watch.
+        #[cfg(target_os = "linux")]
+        if matches!(self.roots, Roots::LocalDrives) {
+            self.plocate = Plocate::Checking;
+            let probe = cx
+                .background_executor()
+                .spawn(async { arke_platform::linux::plocate::available() });
+            self.worker = Some(cx.spawn(async move |this, cx| {
+                let ready = probe.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.plocate = if ready {
+                        Plocate::Ready
+                    } else {
+                        Plocate::Missing
+                    };
+                    this.status.live = ready;
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+            return;
+        }
         let fs = Arc::clone(&self.fs);
         let shell = Arc::clone(&self.shell);
         let roots = self.roots.clone();
@@ -575,6 +647,10 @@ impl GlobalSearch {
                 cx.notify();
             }
         }
+        #[cfg(target_os = "linux")]
+        if self.plocate != Plocate::Off {
+            return;
+        }
         let status = self.service.as_ref().map_or_default(|s| s.status());
         if status != self.status {
             self.status = status;
@@ -598,7 +674,14 @@ impl GlobalSearch {
         similar: bool,
         cx: &App,
     ) -> Option<Task<Found>> {
-        let service = self.service.clone()?;
+        #[cfg(target_os = "linux")]
+        let plocate = self.plocate == Plocate::Ready;
+        #[cfg(not(target_os = "linux"))]
+        let plocate = false;
+        if !plocate && self.service.is_none() {
+            return None;
+        }
+        let service = self.service.clone();
         let net: Vec<Arc<IndexService>> =
             self.net.iter().filter_map(|n| n.service.clone()).collect();
         let history = crate::search_history::SearchHistory::snapshot_for_search(cx);
@@ -615,6 +698,38 @@ impl GlobalSearch {
             // Top hits from each index, merged and ordered by match quality, then by what the
             // user opens and where it is (`arke_core::rank`).
             let pass = |names: NameMatch| -> Option<Vec<IndexHit>> {
+                #[cfg(target_os = "linux")]
+                if plocate {
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let parsed = iq::Query {
+                        names,
+                        ..iq::Query::parse(&query, clock)
+                    };
+                    let mut hits =
+                        arke_platform::linux::plocate::search(&parsed, limit, cancel, stat_of)
+                            .unwrap_or_else(|err| {
+                                log::warn!("querying plocate: {err}");
+                                Vec::new()
+                            });
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let extra = history.as_ref().map_or_else(Vec::new, |history| {
+                        arke_core::rank::frecent_hits(
+                            history,
+                            &parsed,
+                            false,
+                            FRECENT_MAX,
+                            |_| true,
+                            stat_of,
+                        )
+                    });
+                    hits = arke_core::rank::merge(hits, extra, &parsed, &signals, limit);
+                    return Some(hits);
+                }
+                let service = service.as_ref()?;
                 let mut hits = service.search_until(&query, clock, names, limit, false, cancel)?;
                 for service in &net {
                     hits.extend(service.search_until(&query, clock, names, limit, false, cancel)?);

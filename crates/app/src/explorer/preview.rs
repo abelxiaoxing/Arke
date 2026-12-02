@@ -60,6 +60,7 @@ use office::{SlidesView, WorkbookView, load_office};
 mod office;
 mod pdf_pane;
 mod text;
+#[cfg(windows)]
 mod video;
 use crate::a11y::A11yExt as _;
 use crate::scrollbar::ScrollbarDrag;
@@ -71,8 +72,9 @@ pub(crate) use pdf_pane::RenderedPage;
 pub(crate) use text::take_built_rows_for_test;
 use text::{Reader, TextHead, TextSource};
 pub(crate) use text::{TextDoc, TextUpdate};
+#[cfg(windows)]
 pub(crate) use video::SEEK_STEP;
-#[cfg(test)]
+#[cfg(all(windows, test))]
 pub(crate) use video::VideoShown;
 
 /// Delay after the cursor stops before reading, so holding an arrow key doesn't read every row. The
@@ -918,9 +920,12 @@ pub(crate) struct Previewer {
     /// The previewed video's or audio file's details, and the read they came from.
     media: Option<(u64, arke_core::media_info::MediaDetails)>,
     /// The video Quick Look plays (#37), and the sound the next one starts with.
+    #[cfg(windows)]
     video: Option<video::VideoView>,
+    #[cfg(windows)]
     sound: video::Sound,
     /// The video's fullscreen: asked for, and carried out on the window.
+    #[cfg(windows)]
     full: video::FullScreen,
     /// Height the pane's frame got at the last layout (less than asked for in a short window), so
     /// a PDF's pages fit what is shown.
@@ -951,8 +956,11 @@ impl Previewer {
             zoom: Zoom::default(),
             pdf_cache: PdfCache,
             media: None,
+            #[cfg(windows)]
             video: None,
+            #[cfg(windows)]
             sound: video::Sound::default(),
+            #[cfg(windows)]
             full: video::FullScreen::default(),
             frame_h: Rc::default(),
             split: Rc::default(),
@@ -2927,6 +2935,7 @@ impl Explorer {
         let preview = self.preview.as_ref()?;
         let viewport = window.viewport_size();
         // A video in fullscreen: the picture over the whole window, nothing else of Quick Look.
+        #[cfg(windows)]
         if leaving.is_none()
             && self.video_fullscreen()
             && let Some(player) = self.video_player(preview, cx)
@@ -3030,8 +3039,8 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // A playing video's black stage runs between the bars with no hairlines, like a player.
-        let video = self.video_keys_shown(preview);
-        div()
+        let video = self.has_video_controls(preview);
+        let stage = div()
             .debug_selector(|| "ql-stage".into())
             .flex_1()
             .min_h_0()
@@ -3042,10 +3051,25 @@ impl Explorer {
             } else {
                 look_backdrop(preview)
             })
-            .child(self.quick_look_body(preview, window, cx))
-            .children(self.video_note(preview, cx))
+            .child(self.quick_look_body(preview, window, cx));
+        #[cfg(windows)]
+        let stage = stage.children(self.video_note(preview, cx));
+        stage
             .children(self.doc_zoom_chip(preview, cx))
             .child(Self::look_wheel_capture(cx))
+    }
+
+    /// Only the Media Foundation player supplies an in-window frame and playback controls.
+    fn has_video_controls(&self, preview: &Preview) -> bool {
+        #[cfg(windows)]
+        {
+            self.video_keys_shown(preview)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (self, preview);
+            false
+        }
     }
 
     /// Document zoom chip ("150%"), shown only while zoomed; a click goes back to 100%. Images
@@ -3373,7 +3397,7 @@ impl Explorer {
                     }
                     // A playing video shows its time and length in its controls instead.
                     if let Some(ms) = media.duration_ms
-                        && !self.video_keys_shown(preview)
+                        && !self.has_video_controls(preview)
                     {
                         parts.push(arke_core::media_info::format_duration(ms));
                     }
@@ -3420,7 +3444,7 @@ impl Explorer {
             PreviewBody::Slides(view) => view.deck.slides.len() > 1,
             _ => false,
         };
-        let video = self.video_keys_shown(preview);
+        let video = self.has_video_controls(preview);
         let hint = |keys: &[&'static str], label: String| {
             div()
                 .flex()
@@ -4301,6 +4325,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // A video Quick Look plays covers its poster frame once its first frame is in.
+        #[cfg(windows)]
         if let Some(player) = self.video_player(preview, cx) {
             return player;
         }

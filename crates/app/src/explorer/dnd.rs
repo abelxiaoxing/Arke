@@ -62,7 +62,7 @@ pub(crate) struct DraggedFiles {
 /// Shelf items being dragged.
 #[derive(Clone)]
 pub(crate) struct ShelfDrag {
-    pub(crate) paths: Arc<Vec<PathBuf>>,
+    pub(crate) items: Arc<Vec<(PathBuf, bool)>>,
     /// Icon for the drag card
     pub(crate) kind: FileKind,
 }
@@ -77,10 +77,44 @@ impl DraggedFiles {
         }
     }
 
+    /// Installs the in-window drag and its native file offer on Linux.
+    pub(crate) fn attach(self, element: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+        use gpui::{AppContext as _, StatefulInteractiveElement as _};
+        let element = element.on_drag(self, |dragged, grab, _, cx| {
+            cx.new(|cx| DragPreview::start(dragged, grab, cx))
+        });
+        #[cfg(target_os = "linux")]
+        let element = element.external_drag_payload(|dragged: &Self, _, cx| {
+            let files = if let Some(shelf) = &dragged.shelf {
+                native_files(&shelf.items)?
+            } else {
+                let start = dragged.start(cx)?;
+                let files = native_files(&start.items)?;
+                // GPUI keeps the preview, not an active in-window drag, while the offer is
+                // native. Re-entering can restore it after this list has changed folders.
+                let preview = start.preview.upgrade()?;
+                let id = preview.entity_id();
+                cx.global_mut::<ListDragStart>().native = true;
+                cx.observe_release(&preview, move |_, cx| {
+                    if cx
+                        .try_global::<ListDragStart>()
+                        .is_some_and(|s| s.preview.entity_id() == id)
+                    {
+                        end_list_drag(cx);
+                    }
+                })
+                .detach();
+                files
+            };
+            Some(gpui::ExternalDragPayload::Files(files))
+        });
+        element
+    }
+
     /// The dragged paths.
     pub(crate) fn paths(&self, cx: &App) -> Vec<PathBuf> {
         if let Some(shelf) = &self.shelf {
-            return shelf.paths.as_ref().clone();
+            return shelf.items.iter().map(|(path, _)| path.clone()).collect();
         }
         if let Some(start) = self.start(cx) {
             return start.paths.clone();
@@ -120,14 +154,32 @@ impl DraggedFiles {
             .filter(|start| start.source == self.source.entity_id() && start.ix == self.ix)
     }
 
-    /// Whether a drop moves: shelf items copy unless Shift is held; list items follow
-    /// Explorer's rules ([`drop_is_move`]).
-    pub(crate) fn moves(&self, modifiers: Modifiers, paths: &[PathBuf], dest: &Path) -> bool {
-        if self.shelf.is_some() {
-            return modifiers.shift && !modifiers.control;
-        }
-        drop_is_move(modifiers, paths, dest)
+    /// Shelf items copy by default; list items move within the source shell’s volume.
+    fn moves(&self, modifiers: Modifiers, paths: &[PathBuf], dest: &Path, cx: &App) -> bool {
+        prefer_move(modifiers, || {
+            self.shelf.is_none()
+                && self
+                    .source
+                    .upgrade()
+                    .is_some_and(|source| source.read(cx).same_drag_volume(paths, dest))
+        })
     }
+}
+
+/// Offer only complete sets of real local paths, with their original Unix bytes. A mixed
+/// local/remote selection can still be dragged within Arke, but not into another program.
+#[cfg(target_os = "linux")]
+fn native_files(items: &[(PathBuf, bool)]) -> Option<gpui::FileDragPaths> {
+    if items.is_empty()
+        || items
+            .iter()
+            .any(|(p, _)| !p.is_absolute() || arke_core::remote::is_remote(p))
+    {
+        return None;
+    }
+    Some(gpui::FileDragPaths::new(items.iter().map(|(p, dir)| {
+        (arke_core::name::decode_path(p).into_owned(), *dir)
+    })))
 }
 
 /// Files in the current drag, kept so they can be handed to Windows if the cursor leaves the
@@ -153,6 +205,10 @@ pub(crate) struct ListDragStart {
     source: gpui::EntityId,
     /// The item it started on.
     ix: usize,
+    #[cfg(target_os = "linux")]
+    preview: WeakEntity<DragPreview>,
+    /// A native file offer keeps the snapshot until GPUI releases the gesture's preview.
+    native: bool,
     paths: Vec<PathBuf>,
     /// The paths if they are all folders.
     folders: Option<Vec<PathBuf>>,
@@ -163,8 +219,14 @@ pub(crate) struct ListDragStart {
 impl gpui::Global for ListDragStart {}
 
 impl ListDragStart {
+    /// Test platform: retain the same card GPUI keeps when it suspends an in-window drag.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn retain_preview(&self) -> gpui::Entity<DragPreview> {
+        self.preview.upgrade().expect("live drag preview")
+    }
+
     /// Reads what a drag from `dragged`'s list carries, as it starts.
-    fn record(dragged: &DraggedFiles, cx: &mut App) {
+    fn record(dragged: &DraggedFiles, cx: &mut Context<DragPreview>) {
         let Some(list) = dragged.source.upgrade() else {
             return;
         };
@@ -172,6 +234,9 @@ impl ListDragStart {
         let start = Self {
             source: dragged.source.entity_id(),
             ix: dragged.ix,
+            #[cfg(target_os = "linux")]
+            preview: cx.weak_entity(),
+            native: false,
             paths: list.drag_paths(dragged.ix),
             folders: list.drag_folders(dragged.ix),
             items: list.drag_items(dragged.ix),
@@ -189,7 +254,7 @@ pub(crate) fn end_list_drag(cx: &mut App) {
 
 /// Whether a list drag that is over still has what it carried recorded.
 pub(crate) fn list_drag_ended(cx: &App) -> bool {
-    !cx.has_active_drag() && cx.has_global::<ListDragStart>()
+    !cx.has_active_drag() && cx.try_global::<ListDragStart>().is_some_and(|s| !s.native)
 }
 
 /// The drag has left the window and Windows OLE drag is running, so the in-app drag card is hidden.
@@ -242,8 +307,8 @@ pub(crate) struct DragPreview {
     paths: Vec<PathBuf>,
     count: usize,
     kind: FileKind,
-    /// Dragged from the shelf (copies unless Shift is held).
-    shelf: bool,
+    /// Source of the drop policy, also used when the item is released.
+    dragged: DraggedFiles,
     /// Offset of the press from the row's top-left. GPUI draws the drag view at cursor minus this
     /// offset, so without compensating, grabbing a wide row in the middle puts the card far away.
     grab: gpui::Point<gpui::Pixels>,
@@ -251,10 +316,10 @@ pub(crate) struct DragPreview {
 
 impl DragPreview {
     /// Builds the drag card and records the dragged paths for a possible OLE drag-out.
-    pub(crate) fn start(
+    fn start(
         dragged: &DraggedFiles,
         grab: gpui::Point<gpui::Pixels>,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Self {
         if dragged.shelf.is_none() {
             ListDragStart::record(dragged, cx);
@@ -265,6 +330,12 @@ impl DragPreview {
             grab,
             ..Self::new(dragged, cx)
         };
+        // On both X11 and Wayland GPUI owns the outgoing gesture. An OLE handoff here
+        // would consume it before GPUI can resolve the native offer on leaving the window.
+        #[cfg(target_os = "linux")]
+        if cx.graphical_environment().is_some() {
+            return preview;
+        }
         let paths = dragged.paths(cx);
         let id = DRAG_ID.fetch_add(1, Ordering::Relaxed) + 1;
         let count = paths.len();
@@ -367,7 +438,7 @@ impl DragPreview {
 
     pub(crate) fn new(dragged: &DraggedFiles, cx: &App) -> Self {
         let (paths, kind) = match &dragged.shelf {
-            Some(shelf) => (shelf.paths.as_ref().clone(), shelf.kind),
+            Some(shelf) => (dragged.paths(cx), shelf.kind),
             None => dragged.source.upgrade().map_or_else(
                 || (Vec::new(), FileKind::Other),
                 |e| {
@@ -387,7 +458,7 @@ impl DragPreview {
             count: paths.len(),
             paths,
             kind,
-            shelf: dragged.shelf.is_some(),
+            dragged: dragged.clone(),
             grab: gpui::Point::default(),
         }
     }
@@ -416,9 +487,8 @@ impl DragPreview {
     /// Over no folder (or the source folder) it shows a dimmed hint. Updates with target and
     /// modifiers.
     fn action_line(&self, window: &Window, cx: &App) -> gpui::Div {
-        let dest = drop_target_at(window.mouse_position(), cx)
-            .map(Path::to_path_buf)
-            .filter(|d| useful_drop(&self.paths, d));
+        let dest =
+            drop_target_at(window.mouse_position(), cx).filter(|d| useful_drop(&self.paths, d));
         let modifiers = window.modifiers();
         // Over the sidebar's favorites or pinned list, where folders are added rather than dropped
         // into one (only reported for folders).
@@ -441,12 +511,7 @@ impl DragPreview {
                     || dest.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                let moves = if self.shelf {
-                    modifiers.shift && !modifiers.control
-                } else {
-                    drop_is_move(modifiers, &self.paths, &dest)
-                };
-                if moves {
+                if self.dragged.moves(modifiers, &self.paths, dest, cx) {
                     (
                         Icon::Cut,
                         t!("dnd.menu_move", dest = name).into_owned(),
@@ -607,8 +672,9 @@ pub(crate) const fn drop_links(modifiers: Modifiers) -> bool {
 }
 
 /// What a drop of files from another program does, by File Explorer's rules
-/// ([`drop_is_move`], [`drop_links`]), within what the program allows (a browser lets its files
+/// ([`prefer_move`], [`drop_links`]), within what the program allows (a browser lets its files
 /// be copied only). `None` with Alt held: the drop asks.
+#[cfg(windows)]
 fn external_effect(
     modifiers: Modifiers,
     sources: &[PathBuf],
@@ -620,7 +686,7 @@ fn external_effect(
     }
     let wanted = if drop_links(modifiers) {
         DropEffect::Link
-    } else if drop_is_move(modifiers, sources, dest) {
+    } else if prefer_move(modifiers, || same_named_volume(sources, dest)) {
         DropEffect::Move
     } else {
         DropEffect::Copy
@@ -643,6 +709,14 @@ pub(crate) fn report_external_target(
     cx: &mut App,
 ) {
     report_drop_target(dest, e, cx);
+    #[cfg(not(windows))]
+    let _ = window; // Xdnd and Wayland negotiate COPY in GPUI itself.
+    #[cfg(windows)]
+    show_external_effect(e, window, cx);
+}
+
+#[cfg(windows)]
+fn show_external_effect(e: &gpui::DragMoveEvent<ExternalPaths>, window: &Window, cx: &App) {
     let Some(target) = cx
         .try_global::<DropHover>()
         .and_then(|h| h.dest.as_ref())
@@ -671,14 +745,13 @@ pub(crate) fn report_external_target(
     crate::platform::sys::show_drop_effect(effect);
 }
 
-/// Whether a drop moves or copies, following Explorer's rules.
-pub(crate) fn drop_is_move(modifiers: Modifiers, sources: &[PathBuf], dest: &Path) -> bool {
-    if modifiers.control {
-        return false;
-    }
-    if modifiers.shift {
-        return true;
-    }
+/// Ctrl and Shift override the volume default; neither needs a mount lookup.
+fn prefer_move(modifiers: Modifiers, same_volume: impl FnOnce() -> bool) -> bool {
+    !modifiers.control && (modifiers.shift || same_volume())
+}
+
+/// Drive letters, UNC prefixes or remote server origins identify these volumes by name.
+fn same_named_volume(sources: &[PathBuf], dest: &Path) -> bool {
     let dest_volume = volume(dest);
     sources.iter().all(|s| volume(s) == dest_volume)
 }
@@ -740,7 +813,7 @@ pub(crate) fn drop_into(dragged: &DraggedFiles, dest: PathBuf, window: &mut Wind
         }
         return;
     }
-    let is_move = dragged.moves(window.modifiers(), &paths, &dest);
+    let is_move = dragged.moves(window.modifiers(), &paths, &dest, cx);
     if is_move && dragged.shelf.is_some() && useful_drop(&paths, &dest) {
         crate::shelf::ShelfStore::global(cx).update(cx, |s, _| s.note_moving(&paths));
     }
@@ -765,6 +838,14 @@ pub(crate) fn stop_drag(window: &mut Window, cx: &mut App) {
 }
 
 impl Explorer {
+    pub(super) fn same_drag_volume(&self, sources: &[PathBuf], dest: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        if dest.is_absolute() {
+            return self.services.shell.same_drag_mount(sources, dest);
+        }
+        same_named_volume(sources, dest)
+    }
+
     /// Right button pressed on an item: remember it; the menu opens on release, or it becomes a
     /// drag once the mouse moves.
     pub(crate) fn note_right_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -922,6 +1003,7 @@ pub(crate) fn drop_external_into(
         drop_virtual_into(dest, target, cx);
         return;
     }
+    #[cfg(windows)]
     if crate::platform::sys::is_shell_drop(paths.paths()) {
         drop_for_shell_into(&dest, target, window, cx);
         return;
@@ -938,20 +1020,24 @@ pub(crate) fn drop_external_into(
         modifiers.shift,
     );
     // Files a source extracted to the temp folder for this drop are gone once it returns.
-    let (paths, held) = hold_temp_drop(paths.paths().to_vec());
-    let Some(effect) = external_effect(modifiers, &paths, &dest) else {
-        let at = window.mouse_position();
-        target.update(cx, |e, cx| e.open_drop_menu(paths, dest, at, window, cx));
-        return;
-    };
-    if effect == crate::platform::DropEffect::Link && !held {
-        if useful_drop(&paths, &dest) {
-            target.update(cx, |e, cx| e.create_shortcuts(paths, dest, cx));
+    let (paths, held) = hold_temp_drop(paths.paths());
+    // Xdnd and Wayland negotiate COPY. Never remove the original, regardless of modifiers.
+    let is_move = held;
+    #[cfg(windows)]
+    let is_move = {
+        let Some(effect) = external_effect(modifiers, &paths, &dest) else {
+            let at = window.mouse_position();
+            target.update(cx, |e, cx| e.open_drop_menu(paths, dest, at, window, cx));
+            return;
+        };
+        if effect == crate::platform::DropEffect::Link && !held {
+            if useful_drop(&paths, &dest) {
+                target.update(cx, |e, cx| e.create_shortcuts(paths, dest, cx));
+            }
+            return;
         }
-        return;
-    }
-    // Held files are Arke's own copies: moved from where they are held.
-    let is_move = held || effect == crate::platform::DropEffect::Move;
+        is_move || effect == crate::platform::DropEffect::Move
+    };
     target.update(cx, |e, cx| e.transfer_paths(paths, dest, is_move, cx));
 }
 
@@ -974,6 +1060,7 @@ fn drop_virtual_into(dest: PathBuf, target: &gpui::Entity<Explorer>, cx: &mut Ap
 /// the shell, which runs the folder's drag-and-drop handlers as File Explorer does (Bandizip
 /// extracts straight into the folder this way). Waits for it: the source looks at the outcome
 /// once the drop returns.
+#[cfg(windows)]
 fn drop_for_shell_into(
     dest: &Path,
     target: &gpui::Entity<Explorer>,
@@ -1140,20 +1227,49 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_drops_preserve_raw_names_and_never_take_the_source() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = Path::new("/tmp").join(std::ffi::OsStr::from_bytes(b"\xff.txt"));
+        let (paths, held) = hold_temp_drop(std::slice::from_ref(&raw));
+        assert!(!held, "even files in /tmp belong to the source");
+        assert_eq!(paths, [arke_core::name::encode_path(&raw)]);
+        let folder = PathBuf::from("/home/user/folder");
+        let mut items = vec![
+            (paths.into_iter().next().unwrap(), false),
+            (folder.clone(), true),
+        ];
+        let offered = native_files(&items).unwrap();
+        assert_eq!(offered.entries(), [(raw, false), (folder, true)]);
+        items.push((PathBuf::from("sftp://u@host/other"), false));
+        assert!(
+            native_files(&items).is_none(),
+            "never offer only part of a selection"
+        );
+    }
+
     #[test]
     fn same_volume_moves_other_volume_copies() {
+        let drop_is_move = |mods, paths: &[PathBuf], dest: &Path| {
+            prefer_move(mods, || same_named_volume(paths, dest))
+        };
         let src = [PathBuf::from(r"C:\a\x.txt")];
-        assert!(drop_is_move(mods(false, false), &src, Path::new(r"C:\b")));
-        assert!(
-            drop_is_move(mods(false, false), &src, Path::new(r"c:\B")),
-            "drive letter case doesn't matter"
-        );
-        assert!(!drop_is_move(mods(false, false), &src, Path::new(r"D:\b")));
-        assert!(!drop_is_move(
-            mods(false, false),
-            &src,
-            Path::new(r"\\nas\share")
-        ));
+        // Drive letters and UNC shares have volume prefixes on Windows; Linux uses the
+        // native mount cache (covered by the Linux mount classifier tests).
+        if cfg!(windows) {
+            assert!(drop_is_move(mods(false, false), &src, Path::new(r"C:\b")));
+            assert!(
+                drop_is_move(mods(false, false), &src, Path::new(r"c:\B")),
+                "drive letter case doesn't matter"
+            );
+            assert!(!drop_is_move(mods(false, false), &src, Path::new(r"D:\b")));
+            assert!(!drop_is_move(
+                mods(false, false),
+                &src,
+                Path::new(r"\\nas\share")
+            ));
+        }
         let remote = [PathBuf::from("sftp://u@h/a/x.txt")];
         assert!(drop_is_move(
             mods(false, false),

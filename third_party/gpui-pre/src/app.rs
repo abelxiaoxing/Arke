@@ -1940,6 +1940,11 @@ impl App {
         self.platform.button_layout()
     }
 
+    /// Returns a handle for reading and offering custom clipboard formats.
+    pub fn mime_clipboard(&self) -> Option<std::rc::Rc<dyn crate::MimeClipboard>> {
+        self.platform.mime_clipboard()
+    }
+
     /// Reads data from the platform clipboard.
     pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         self.platform.read_from_clipboard()

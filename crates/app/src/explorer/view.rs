@@ -37,7 +37,7 @@ use super::{
     GoForward, GoUp, NewFolder, OpenSelected, PasteFiles, RenameFile, ViewColumns, ViewDetails,
     ViewMode,
 };
-use super::{DragPreview, DraggedFiles, drop_external_into, drop_into};
+use super::{DraggedFiles, drop_external_into, drop_into};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::media::MediaKey;
@@ -982,16 +982,7 @@ impl Explorer {
     ) -> gpui::Stateful<gpui::Div> {
         let source = cx.entity().downgrade();
         let target = cx.entity();
-        div()
-            .id(ix)
-            // Drag: the selected items (or just this one)
-            .on_drag(
-                DraggedFiles::from_list(source, ix),
-                |dragged, grab, _, cx| {
-                    let preview = DragPreview::start(dragged, grab, cx);
-                    cx.new(|_| preview)
-                },
-            )
+        DraggedFiles::from_list(source, ix).attach(div().id(ix))
             // Click without drag: in a multi-selection, select only this item.
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if this.on_row_click(ix, event, cx) {
@@ -3561,9 +3552,46 @@ fn plain_visual(
     kind_icon(file_kind(entry), icon_size)
 }
 
+/// File and folder artwork. Thumbnails take precedence; an unavailable theme icon falls back
+/// to the bundled one without delaying a frame or doing file I/O on the UI thread.
+pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
+    #[cfg(target_os = "linux")]
+    if crate::platform::linux::icons::enabled() {
+        return ThemedIcon { kind, size }.into_any_element();
+    }
+    bundled_kind_icon(kind, size)
+}
+
+#[cfg(target_os = "linux")]
+#[derive(IntoElement)]
+struct ThemedIcon {
+    kind: FileKind,
+    size: Pixels,
+}
+
+#[cfg(target_os = "linux")]
+impl RenderOnce for ThemedIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let side = crate::media::icon_source_px(self.size.into(), window.scale_factor());
+        window
+            .use_asset::<crate::platform::linux::icons::Artwork>(&(self.kind, side), cx)
+            .flatten()
+            .map_or_else(
+                || bundled_kind_icon(self.kind, self.size),
+                |image| {
+                    img(image)
+                        .size(self.size)
+                        .flex_none()
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                },
+            )
+    }
+}
+
 /// Layered kind icon: folders are two amber layers, files are white paper, outline and a colored
 /// glyph.
-pub(crate) fn kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
+fn bundled_kind_icon(kind: FileKind, size: Pixels) -> AnyElement {
     let layer = |icon: Icon, color: gpui::Rgba| {
         svg()
             .absolute()
@@ -3756,6 +3784,7 @@ impl Explorer {
         self.poll_conflict_ask(window, cx);
         self.schedule_notice_dismiss(cx);
         self.sync_preview(cx);
+        #[cfg(windows)]
         self.sync_video(window, cx);
         self.sync_parent_column();
         self.sync_link_targets();

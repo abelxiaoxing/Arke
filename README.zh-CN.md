@@ -2,6 +2,8 @@
 
 <h1 align="center">Arke</h1>
 
+**Linux 分支说明：** 本 fork 在 `main` 上维护 Linux 版。[下载 Linux 安装包](https://github.com/abelxiaoxing/Arke/releases)，或查看[编译和运行指南](docs/linux.md)。下文中的 Windows 下载链接指向上游。
+
 <p align="center"><b>永远不卡的 Windows 文件管理器。</b><br>
 GPU 渲染，用 Rust 写成，只有一个小小的 exe。</p>
 

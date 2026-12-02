@@ -209,3 +209,117 @@ pub(crate) use super::windows::update_jump_list;
 // What the system calls a file type, and the icon it registered for it
 #[cfg(windows)]
 pub(crate) use super::windows::dragimage::{registered_default_icon, registered_type_name};
+
+// ─── Linux (`platform/linux/sys.rs`, and `arke_platform::linux` behind it) ───
+
+// Locale
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    system_display_locale, text_locale, ui_locale, user_locale_name,
+};
+
+// System UI preferences
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    double_click_time, keyboard_cues_always, mouse_hover_time, pointer_is_touch_or_pen,
+    refresh_ui_settings, set_dark_frame, supports_mica, sync_ui_settings, system_accent,
+};
+
+// Arke's own windows
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    bring_to_front, move_window, restore_window, serve_window_requests,
+};
+
+// Process and system
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    background_work_ok, clock, lower_io_priority, open_in_explorer,
+};
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{connection_metered, shutting_down, windows_version};
+
+// Drives
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    default_search_excluded, dos_device, drive_seeks, fixed_drive_roots, is_network_path,
+    network_drive_roots,
+};
+
+// Network
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::SystemNetProbe;
+
+// File operations: the settings for the fast paths, and drops that stand for virtual files
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::pipe::{
+    clipboard_thread, drop_thread, is_shell_drop, is_virtual_drop, run_on_file_op_thread,
+    take_virtual_drop,
+};
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{set_fast_copy, set_fast_recycle};
+
+// Whether a program has a file open, the HTTP transport for WebDAV, cloud files
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{cloud_files_available, file_in_use, webdav_transport};
+
+// Tests: the profile folder's label
+#[cfg(all(target_os = "linux", test))]
+pub(crate) use super::linux::sys::profile_label;
+
+// Arke's process: what the system needs as it starts and before it ends
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{before_quit, run_helper, warm_up_recycle_bin};
+
+// How it was started: Linux desktops start their programs as the user
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    ElevationPlan, RELAUNCHED_ARG, elevation_plan, remembered_redirection_policy,
+    restart_unguarded, run_elevated, start_unelevated,
+};
+
+// Priorities and memory, whether another process runs, waiting for one, starting helpers
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    allow_foreground, as_background_helper, attach_parent_console, cap_working_set, end_with_arke,
+    has_visible_window, lift_working_set_cap, memory_use, on_crash, process_running,
+    set_background_priority, set_memory_priority_low, set_thread_background_priority,
+    trim_working_set, wait_for_process, without_any_console, without_console,
+};
+
+// Thumbnails and PDF pages made in this process: no provider on Linux yet
+#[cfg(all(target_os = "linux", not(test)))]
+pub(crate) use super::linux::sys::{make_video_thumbnail, read_media_details, render_pdf_page};
+
+// Arke's own pipe: no resident process on Linux, every launch is on its own
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::pipe::{
+    Listener, ask, listen, quit_resident_of, resident_exists, send, serve,
+};
+
+// OS strings as the protocols written on Windows have them (UTF-16 units), and the command
+// line as the system passed it
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::pipe::{os_str_to_wide, os_string_from_wide, raw_command_line};
+
+// Drives and devices coming and going
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::watch_drives;
+
+// The whole-computer search service (Windows: arke-indexd): none on Linux
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{
+    SearchServiceJournal, search_service_installed, search_service_profiles, search_service_version,
+};
+
+// Remote places: where remembered passwords go (the Secret Service), and phones (none yet)
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{SystemPortable, SystemSecrets};
+
+// The current user's security identifier: Linux has none
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::current_user_sid;
+
+// What the system calls a file type (where an application is associated), and its icon (not read)
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::sys::{registered_default_icon, registered_type_name};

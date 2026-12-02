@@ -45,7 +45,7 @@ use crate::assets::Icon;
 use crate::media::MenuIcon;
 use crate::settings::SettingsStore;
 use crate::shell::Access;
-use crate::shell::{OpProgress, ShellMenu, ShellMenuEntry};
+use crate::shell::{OpProgress, ShellMenu, ShellMenuEntry, ShellMenuLoad};
 
 mod lazy;
 mod parts;
@@ -114,6 +114,8 @@ pub(crate) enum MenuCommand {
     CopyRelativePath,
     NewFolder,
     NewTextFile,
+    /// Copy the regular file at this index in the Linux Templates folder.
+    NewTemplate(usize),
     /// Folder item: a new folder inside it.
     NewFolderIn,
     /// Folder item: a new file inside it, its whole name ready to type.
@@ -203,7 +205,13 @@ pub(crate) enum MenuCommand {
 /// An app listed under "Open with": one the user added in Settings › Context menu.
 pub(crate) struct OpenWithApp {
     pub(crate) name: String,
+    /// The desktop entry's id (Linux), to make it the default by.
+    #[cfg(target_os = "linux")]
+    pub(crate) id: Option<String>,
     pub(crate) exe: PathBuf,
+    /// The program's arguments. The desktop's applications (Linux) carry the file in them, as
+    /// their `Exec` line says; the user's own programs get the file as their one argument.
+    pub(crate) args: Vec<std::ffi::OsString>,
 }
 
 /// The apps listed under "Open with", in the order they were added.
@@ -213,7 +221,10 @@ pub(crate) fn open_with_list(settings: &crate::settings::Settings) -> Vec<OpenWi
         .iter()
         .map(|exe| OpenWithApp {
             name: app_name(exe),
+            #[cfg(target_os = "linux")]
+            id: None,
             exe: exe.clone(),
+            args: Vec::new(),
         })
         .collect()
 }
@@ -250,7 +261,7 @@ const fn glyph_for(command: MenuCommand) -> Option<Icon> {
         C::ViewColumns => Icon::ViewColumns,
         C::RevealInExplorer => Icon::Explorer,
         C::TogglePin => Icon::Pin,
-        C::NewTextFile | C::NewFileIn => Icon::Plus,
+        C::NewTextFile | C::NewFileIn | C::NewTemplate(_) => Icon::Plus,
         C::Properties => Icon::Info,
         C::OpenWith(_) | C::ChooseApp => Icon::OpenWith,
         C::ImportSettings => Icon::Settings,
@@ -364,6 +375,9 @@ pub(crate) enum MenuEntry {
     /// the Windows 11 menu.
     Actions(Vec<MenuItem>),
     Separator,
+    /// An optional shell row or its separator. No height, key or accessibility node;
+    /// native popup paths and pending hover callbacks keep their row indices.
+    Reserved,
 }
 
 impl MenuEntry {
@@ -372,7 +386,18 @@ impl MenuEntry {
             Self::Item(i) => i.enabled,
             Self::Submenu { enabled, .. } => *enabled,
             // Icon buttons are mouse-only; the keyboard has Ctrl+X, Ctrl+C, F2, Delete and "New".
-            Self::Actions(_) | Self::Separator => false,
+            Self::Actions(_) | Self::Separator | Self::Reserved => false,
+        }
+    }
+
+    /// Whether a complete desktop menu has a command reachable through this row.
+    fn has_command(&self) -> bool {
+        match self {
+            Self::Item(i) => i.enabled,
+            Self::Submenu {
+                enabled, children, ..
+            } => *enabled && children.iter().any(Self::has_command),
+            Self::Actions(_) | Self::Separator | Self::Reserved => false,
         }
     }
 
@@ -380,7 +405,7 @@ impl MenuEntry {
         match self {
             Self::Item(i) => i.icon.is_some() || i.glyph.is_some() || i.checked,
             Self::Submenu { icon, glyph, .. } => icon.is_some() || glyph.is_some(),
-            Self::Actions(_) | Self::Separator => false,
+            Self::Actions(_) | Self::Separator | Self::Reserved => false,
         }
     }
 
@@ -490,6 +515,16 @@ impl Label {
 }
 
 /// `text` as the row `name` of the `access.*` letters.
+/// The label key of "show in the file manager": Windows names its own there, Linux the desktop's
+/// (whichever it is).
+pub(crate) const fn reveal_label_key() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "menu.reveal_in_file_manager"
+    } else {
+        "menu.reveal_in_explorer"
+    }
+}
+
 fn lab(name: &'static str, text: impl Into<SharedString>) -> Label {
     Label {
         text: text.into(),
@@ -534,6 +569,11 @@ fn derive_access(letter: char, label: &str, skip: Option<&str>, after: bool) -> 
 /// The access key of row `name` with `label`, under `locale`'s `access.*` letter; `None` where it
 /// has none.
 fn access_in(locale: &str, name: &str, label: &str, skip: Option<&str>) -> Option<Access> {
+    // "Show in the file manager" (Linux) has no X for Explorer's key: its own letter.
+    let name = match (name, cfg!(target_os = "linux")) {
+        ("reveal", true) => "reveal_linux",
+        (other, _) => other,
+    };
     let key = format!("access.{name}");
     let letter = t!(key.as_str(), locale = locale).chars().next()?;
     letter
@@ -741,7 +781,7 @@ fn add_rows(entries: &mut Vec<MenuEntry>, added: Vec<MenuEntry>) {
     let key = |entry: &MenuEntry| match entry {
         MenuEntry::Item(row) => row.access.map(|a| a.key.to_ascii_lowercase()),
         MenuEntry::Submenu { access, .. } => access.map(|a| a.key.to_ascii_lowercase()),
-        MenuEntry::Actions(_) | MenuEntry::Separator => None,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => None,
     };
     for mut entry in added {
         if let Some(mine) = key(&entry)
@@ -750,7 +790,7 @@ fn add_rows(entries: &mut Vec<MenuEntry>, added: Vec<MenuEntry>) {
             match &mut entry {
                 MenuEntry::Item(row) => row.access = None,
                 MenuEntry::Submenu { access, .. } => *access = None,
-                MenuEntry::Actions(_) | MenuEntry::Separator => {}
+                MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => {}
             }
         }
         entries.push(entry);
@@ -874,6 +914,8 @@ pub(crate) struct ContextMenu {
     focus: FocusHandle,
     /// Menu targets and whether each is a folder (empty means the folder background).
     targets: Vec<(PathBuf, bool)>,
+    /// Paths behind `NewTemplate` row indices; kept so a changed folder can't retarget a click.
+    templates: Vec<PathBuf>,
     /// "Show more options": Windows menu still held by the menu process.
     shell_session: Option<u64>,
     /// "Show more options" still loading: id of this request.
@@ -990,6 +1032,7 @@ impl ContextMenu {
             highlighted: None,
             focus,
             targets,
+            templates: Vec::new(),
             shell_session: None,
             shell_request: None,
             whole_partial: false,
@@ -1013,6 +1056,36 @@ impl ContextMenu {
             hover_task: None,
             pointer_moved: false,
         }
+    }
+
+    /// Keep the other rows usable while desktop actions load. Omit the separator too if
+    /// the missing row would leave two together, or one at either end.
+    fn reserve_more_options(&mut self, slot: usize) {
+        self.entries[slot] = MenuEntry::Reserved;
+        let extra = if slot == 0 {
+            Some(1)
+        } else if self
+            .entries
+            .get(slot + 1)
+            .is_none_or(|next| matches!(next, MenuEntry::Separator))
+        {
+            Some(slot - 1)
+        } else {
+            None
+        };
+        if let Some(row @ MenuEntry::Separator) = extra.and_then(|ix| self.entries.get_mut(ix)) {
+            *row = MenuEntry::Reserved;
+        }
+    }
+
+    fn show_reserved_options(&mut self, slot: usize) {
+        let end = (slot + 2).min(self.entries.len());
+        for row in &mut self.entries[slot.saturating_sub(1)..end] {
+            if matches!(row, MenuEntry::Reserved) {
+                *row = MenuEntry::Separator;
+            }
+        }
+        self.entries[slot] = more_options();
     }
 
     /// The scroll handle of `level`, made on first use.
@@ -1294,18 +1367,21 @@ impl ContextMenu {
     pub(crate) fn labels_at(&self, level: usize) -> Vec<String> {
         self.level(level)
             .iter()
-            .map(|e| match e {
-                MenuEntry::Item(i) => i.label.to_string(),
-                MenuEntry::Submenu { label, .. } => format!("{label} ›"),
-                MenuEntry::Actions(items) => format!(
-                    "[{}]",
-                    items
-                        .iter()
-                        .map(|i| i.label.to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-                MenuEntry::Separator => "—".into(),
+            .filter_map(|e| {
+                Some(match e {
+                    MenuEntry::Item(i) => i.label.to_string(),
+                    MenuEntry::Submenu { label, .. } => format!("{label} ›"),
+                    MenuEntry::Actions(items) => format!(
+                        "[{}]",
+                        items
+                            .iter()
+                            .map(|i| i.label.to_string())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                    MenuEntry::Separator => "—".into(),
+                    MenuEntry::Reserved => return None,
+                })
             })
             .collect()
     }
@@ -1528,6 +1604,42 @@ fn outcome(
     })
 }
 
+/// Regular files in the user's XDG Templates folder, in stable name order. Directories and
+/// symlinks are not templates: only a regular file's own contents are copied.
+#[cfg(target_os = "linux")]
+fn template_files() -> Vec<PathBuf> {
+    arke_platform::linux::user_dirs::user_dir(arke_platform::linux::user_dirs::UserDir::Templates)
+        .map_or_else(Vec::new, |dir| templates_in(&dir))
+}
+
+#[cfg(target_os = "linux")]
+fn templates_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .collect();
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    files
+}
+
+fn template_menu_items(templates: &[PathBuf]) -> Vec<MenuEntry> {
+    templates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, path)| {
+            Some(item(
+                path.file_name()?.to_string_lossy().into_owned(),
+                None,
+                MenuCommand::NewTemplate(index),
+            ))
+        })
+        .collect()
+}
+
 impl Explorer {
     // ───────────────────────── Opening and building the menu ─────────────────────────
 
@@ -1679,7 +1791,7 @@ impl Explorer {
         if let Some(early) = self.context_menu.early.take() {
             self.drop_early_menu(early);
         }
-        if !self.services.shell.shell_menu_prefetch() {
+        if self.services.shell.shell_menu_load() != ShellMenuLoad::Prefetch {
             return;
         }
         let menu = self.make_context_menu(Point::default(), shift, cx);
@@ -1758,7 +1870,11 @@ impl Explorer {
                 crate::menu_order::ranks(&settings.menu_order),
             )
         };
-        let apps = open_with_list(&SettingsStore::global(cx).read(cx).settings);
+        let apps = self
+            .services
+            .shell
+            .open_with_apps(targets.first().map(|(path, _)| path.as_path()))
+            .unwrap_or_else(|| open_with_list(&SettingsStore::global(cx).read(cx).settings));
         let cloud = self.cloud_state(&targets);
         // A single folder can be added to or removed from whole-PC search (network: add, local:
         // exclude).
@@ -1773,7 +1889,22 @@ impl Explorer {
             }
             _ => None,
         };
-        let mut entries = self.build_menu(&targets, pinned, (undo, redo), &apps, net_search);
+        #[cfg(target_os = "linux")]
+        let templates = if targets.is_empty() && !self.on_remote() {
+            template_files()
+        } else {
+            Vec::new()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let templates = Vec::new();
+        let mut entries = self.build_menu(
+            &targets,
+            pinned,
+            (undo, redo),
+            &apps,
+            net_search,
+            &templates,
+        );
         if let Some(kept) = cloud {
             add_cloud_items(&mut entries, kept);
         }
@@ -1809,20 +1940,38 @@ impl Explorer {
             add_rows(&mut entries, self.dual_toggle_items());
         }
         let mut menu = ContextMenu::new(position, entries, cx.focus_handle(), targets);
+        menu.templates = templates;
         // Shift held, as File Explorer: the Windows menu includes commands registered to show
         // only then (#272).
         menu.extended = extended;
-        menu.shell_slot = menu
+        self.prepare_more_options(&mut menu, cx);
+        menu
+    }
+
+    /// Only ask for a shell menu if its row survived the user's settings and remote filtering.
+    fn prepare_more_options(&self, menu: &mut ContextMenu, cx: &mut Context<Self>) {
+        let Some(slot) = menu
             .entries
             .iter()
-            .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }));
-        if menu.shell_slot.is_some() && self.services.shell.shell_menu_prefetch() {
-            self.request_shell_menu(&mut menu);
-            if let Some(request) = menu.shell_request {
-                self.request_menu_parts(&mut menu, request, cx);
-            }
+            .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }))
+        else {
+            return;
+        };
+        menu.shell_slot = Some(slot);
+        let load = self.services.shell.shell_menu_load();
+        if load == ShellMenuLoad::WhenAvailable {
+            menu.reserve_more_options(slot);
+        } else if let MenuEntry::Submenu { children, .. } = &mut menu.entries[slot] {
+            children.push(placeholder(t!("menu.loading")));
         }
-        menu
+        if load != ShellMenuLoad::OnDemand {
+            self.request_shell_menu(menu);
+        }
+        if load == ShellMenuLoad::Prefetch
+            && let Some(request) = menu.shell_request
+        {
+            self.request_menu_parts(menu, request, cx);
+        }
     }
 
     /// Shows `menu`, opened in `window`: its levels open in windows of their own owned by it
@@ -1982,22 +2131,25 @@ impl Explorer {
         (undo, redo): (Option<String>, Option<String>),
         apps: &[OpenWithApp],
         net_search: Option<bool>,
+        templates: &[PathBuf],
     ) -> Vec<MenuEntry> {
         use MenuCommand as C;
         if targets.is_empty() {
+            let mut new_items = vec![
+                item(
+                    lab("new_folder", t!("menu.new_folder")),
+                    Some("Ctrl+Shift+N"),
+                    C::NewFolder,
+                ),
+                item(
+                    lab("new_text", t!("menu.new_text_file")),
+                    None,
+                    C::NewTextFile,
+                ),
+            ];
+            new_items.extend(template_menu_items(templates));
             let mut entries = vec![
-                Self::new_submenu(vec![
-                    item(
-                        lab("new_folder", t!("menu.new_folder")),
-                        Some("Ctrl+Shift+N"),
-                        C::NewFolder,
-                    ),
-                    item(
-                        lab("new_text", t!("menu.new_text_file")),
-                        None,
-                        C::NewTextFile,
-                    ),
-                ]),
+                Self::new_submenu(new_items),
                 item_if(
                     self.services.shell.clipboard_has_files(),
                     lab("paste", t!("menu.paste")),
@@ -2261,7 +2413,7 @@ impl Explorer {
         });
         entries.extend([
             item(
-                lab("reveal", t!("menu.reveal_in_explorer")),
+                lab("reveal", t!(reveal_label_key())),
                 None,
                 C::RevealInExplorer,
             ),
@@ -2632,6 +2784,7 @@ impl Explorer {
         };
         window.focus(&self.list_focus, cx);
         let targets = menu.targets;
+        let templates = menu.templates;
         let pending_drop = self.pending_drop.take();
         match command {
             C::DropMove | C::DropCopy => {
@@ -2669,6 +2822,11 @@ impl Explorer {
             C::DeleteForever => self.delete_permanently(&DeletePermanently, window, cx),
             C::NewFolder => self.new_folder(&NewFolder, window, cx),
             C::NewTextFile => self.new_text_file(cx),
+            C::NewTemplate(index) => {
+                if let Some(template) = templates.get(index).cloned() {
+                    self.new_from_template(template, cx);
+                }
+            }
             C::NewFolderIn | C::NewFileIn => {
                 if let Some((path, true)) = targets.first() {
                     let kind = if command == C::NewFolderIn {
@@ -2730,16 +2888,24 @@ impl Explorer {
                 }
             }
             C::OpenWith(ix) => {
-                let app = open_with_list(&SettingsStore::global(cx).read(cx).settings)
+                let app = self
+                    .services
+                    .shell
+                    .open_with_apps(targets.first().map(|(path, _)| path.as_path()))
+                    .unwrap_or_else(|| open_with_list(&SettingsStore::global(cx).read(cx).settings))
                     .into_iter()
-                    .nth(ix)
-                    .map(|a| a.exe);
+                    .nth(ix);
                 if let (Some((path, _)), Some(app)) = (targets.first().cloned(), app) {
                     crate::explorer::spawn_thread("open-with", move || {
-                        if let Err(err) = std::process::Command::new(&app).arg(&path).spawn() {
+                        let mut command = std::process::Command::new(&app.exe);
+                        command.args(&app.args);
+                        if app.args.is_empty() {
+                            command.arg(&path);
+                        }
+                        if let Err(err) = command.spawn() {
                             log::warn!(
                                 "failed to use {} to open {}: {err}",
-                                app.display(),
+                                app.exe.display(),
                                 path.display()
                             );
                         }
@@ -3092,9 +3258,7 @@ impl Explorer {
             None,
             C::DropCopy,
         );
-        let default_move =
-            crate::explorer::dnd::drop_is_move(gpui::Modifiers::default(), &sources, &dest);
-        let mut entries = if default_move {
+        let mut entries = if self.same_drag_volume(&sources, &dest) {
             vec![move_item, copy_item]
         } else {
             vec![copy_item, move_item]
@@ -3273,18 +3437,28 @@ impl Explorer {
         };
         menu.shell_request = None;
         menu.whole_request = Some(request);
+        let reserved = menu
+            .shell_slot
+            .filter(|&slot| matches!(menu.entries[slot], MenuEntry::Reserved));
         let hint = !SettingsStore::global(cx).read(cx).settings.pin_hint_seen;
         let mut filling = Vec::new();
         let children = match result {
             Ok(shell_menu) => {
                 filling = shell_menu.filling.iter().map(|(ix, _)| *ix).collect();
                 menu.left_filling.clone_from(&filling);
-                menu.shell_session = Some(shell_menu.session);
                 menu.whole_partial = shell_menu.partial;
                 let entries: Vec<MenuEntry> = without_duplicates(shell_menu.entries, &menu.entries)
                     .into_iter()
                     .map(|e| MenuEntry::from_shell_in(e, &[], None))
                     .collect();
+                if let Some(slot) = reserved {
+                    if !entries.iter().any(MenuEntry::has_command) {
+                        self.services.shell.release_shell_menu(shell_menu.session);
+                        return;
+                    }
+                    menu.show_reserved_options(slot);
+                }
+                menu.shell_session = Some(shell_menu.session);
                 if entries.is_empty() {
                     vec![placeholder(t!("menu.no_more_options"))]
                 } else if hint {
@@ -3296,6 +3470,10 @@ impl Explorer {
                 } else {
                     entries
                 }
+            }
+            Err(e) if reserved.is_some() => {
+                log::warn!("could not read desktop actions: {e}");
+                return;
             }
             Err(e) => vec![error_line(t!("menu.load_failed", error = e))],
         };
@@ -4247,6 +4425,9 @@ impl Explorer {
         pinned: &[String],
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if matches!(entry, MenuEntry::Reserved) {
+            return div().size_0().into_any_element();
+        }
         if let MenuEntry::Actions(items) = entry {
             return Self::render_action_row(menu, level, items, cx);
         }
@@ -4466,7 +4647,7 @@ fn menu_a11y_items(menu: &ContextMenu) -> Vec<AnyElement> {
 impl RowParts {
     fn of(entry: &MenuEntry) -> Option<Self> {
         match entry {
-            MenuEntry::Separator | MenuEntry::Actions(_) => None,
+            MenuEntry::Separator | MenuEntry::Actions(_) | MenuEntry::Reserved => None,
             MenuEntry::Item(it) => Some(Self {
                 label: it.label.clone(),
                 access: it.access,
@@ -4542,6 +4723,9 @@ const EXPLORER_ONLY_VERBS: &[&str] = &["pintostartscreen", "unpinfromstartscreen
 /// run. Only the top level is filtered.
 fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<ShellMenuEntry> {
     use MenuCommand as C;
+    if shell.is_empty() {
+        return shell;
+    }
     let verbs: Vec<&str> = ours
         .iter()
         // The icon button row holds Arke commands too.
@@ -4612,7 +4796,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
         MenuEntry::Submenu { shell: true, .. } => Some("more_options"),
         // "New" is a basic entry: always shown.
         MenuEntry::Submenu { key, .. } => (*key).filter(|k| *k != "new"),
-        MenuEntry::Actions(_) | MenuEntry::Separator => None,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => None,
     }
 }
 
@@ -4662,7 +4846,7 @@ pub(crate) fn remote_menu(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
         .filter(|e| match e {
             MenuEntry::Item(item) => !local_only(&item.command),
             MenuEntry::Submenu { shell, .. } => !shell,
-            MenuEntry::Actions(_) | MenuEntry::Separator => true,
+            MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => true,
         })
         .collect();
     hide_entries(kept, &[])
@@ -4747,7 +4931,7 @@ fn remember_pin(key: &str, entry: &MenuEntry) {
     let (icon, submenu) = match entry {
         MenuEntry::Item(item) => (item.icon.as_ref().map(MenuIcon::original), false),
         MenuEntry::Submenu { icon, .. } => (icon.as_ref().map(MenuIcon::original), true),
-        MenuEntry::Actions(_) | MenuEntry::Separator => return,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => return,
     };
     crate::menu_pin_looks::remember(key, icon, submenu);
 }
@@ -4802,7 +4986,7 @@ fn entry_pin(entry: &MenuEntry) -> Option<&str> {
     match entry {
         MenuEntry::Item(item) => item.pin.as_deref(),
         MenuEntry::Submenu { pin, .. } => pin.as_deref(),
-        MenuEntry::Actions(_) | MenuEntry::Separator => None,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => None,
     }
 }
 
@@ -4857,7 +5041,7 @@ fn more_options() -> MenuEntry {
         enabled: true,
         icon: None,
         glyph: None,
-        children: vec![placeholder(t!("menu.loading"))],
+        children: Vec::new(),
         shell: true,
         lazy: None,
         key: None,
@@ -5025,6 +5209,41 @@ mod compress_name_tests {
             zip_stem_for_selection(Path::new(r"C:\Work\Report"), &targets),
             None
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod template_tests {
+    use super::*;
+
+    #[test]
+    fn only_regular_templates_become_named_new_items() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("z-last.txt"), "z").unwrap();
+        std::fs::write(temp.path().join("a-first.md"), "a").unwrap();
+        std::fs::create_dir(temp.path().join("folder")).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("a-first.md"), temp.path().join("link.txt"))
+            .unwrap();
+        let templates = templates_in(temp.path());
+        assert_eq!(
+            templates
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy())
+                .collect::<Vec<_>>(),
+            ["a-first.md", "z-last.txt"]
+        );
+        let entries = template_menu_items(&templates);
+        assert_eq!(entries.len(), 2);
+        for (index, entry) in entries.iter().enumerate() {
+            let MenuEntry::Item(row) = entry else {
+                panic!("a template is a plain row");
+            };
+            assert_eq!(row.command, MenuCommand::NewTemplate(index));
+            assert_eq!(
+                row.label.as_ref(),
+                templates[index].file_name().unwrap().to_string_lossy()
+            );
+        }
     }
 }
 
@@ -5221,7 +5440,8 @@ mod access_tests {
     #[test]
     fn every_letter_of_a_western_language_is_in_its_label() {
         for locale in ["en", "de", "es", "pt-BR"] {
-            for pair in LABELS.split_whitespace() {
+            let labels = LABELS.replace("menu.reveal_in_explorer", reveal_label_key());
+            for pair in labels.split_whitespace() {
                 let (name, label_key) = pair.split_once('=').expect("name=key");
                 let Some(letter) = letter(locale, name) else {
                     continue;
@@ -5241,7 +5461,8 @@ mod access_tests {
     #[test]
     fn chinese_and_japanese_write_the_key_after_the_text() {
         for locale in ["zh-TW", "zh-CN", "ja"] {
-            for pair in LABELS.split_whitespace() {
+            let labels = LABELS.replace("menu.reveal_in_explorer", reveal_label_key());
+            for pair in labels.split_whitespace() {
                 let (name, label_key) = pair.split_once('=').expect("name=key");
                 let label = t!(label_key, locale = locale, name = "", dest = "", op = "");
                 let access = access_in(locale, name, &label, None).expect("a letter");

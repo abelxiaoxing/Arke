@@ -350,10 +350,10 @@ fn shelf_paths(cx: &mut VisualTestContext) -> Vec<(PathBuf, bool, bool)> {
 #[gpui::test]
 fn shelf_collects_items_and_copies_or_moves_them(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\one", vec![file("a.txt", 1), file("b.txt", 1)]);
-    fs.insert_dir(r"C:\two", vec![dir("sub"), file("c.txt", 1)]);
-    fs.insert_dir(r"C:\two\sub", vec![]);
-    fs.insert_dir(r"C:\dest", vec![]);
+    fs.insert_dir("C:/one", vec![file("a.txt", 1), file("b.txt", 1)]);
+    fs.insert_dir("C:/two", vec![dir("sub"), file("c.txt", 1)]);
+    fs.insert_dir("C:/two/sub", vec![]);
+    fs.insert_dir("C:/dest", vec![]);
     let shell = Arc::new(FakeShell::default());
     // A move takes the items away from their folders.
     let moved_fs = Arc::clone(&fs);
@@ -367,14 +367,14 @@ fn shelf_collects_items_and_copies_or_moves_them(cx: &mut TestAppContext) {
             }
         }
     }));
-    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\one");
-    wait_until(cx, &view, "load", loaded(r"C:\one"));
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), "C:/one");
+    wait_until(cx, &view, "load", loaded("C:/one"));
 
     // Ctrl+Shift+A adds the selection; adding again says it's already there.
     cx.simulate_keystrokes("down ctrl-shift-a");
     assert_eq!(
         shelf_paths(cx),
-        [(PathBuf::from(r"C:\one\a.txt"), false, false)]
+        [(PathBuf::from("C:/one/a.txt"), false, false)]
     );
     assert_eq!(
         view.update(cx, |v, _| v.notice.text.clone()),
@@ -388,35 +388,35 @@ fn shelf_collects_items_and_copies_or_moves_them(cx: &mut TestAppContext) {
 
     // Items from another folder join, folders included.
     view.update(cx, |v, cx| {
-        v.navigate(PathBuf::from(r"C:\two"), NavKind::New, cx);
+        v.navigate(PathBuf::from("C:/two"), NavKind::New, cx);
     });
-    wait_until(cx, &view, "two", loaded(r"C:\two"));
+    wait_until(cx, &view, "two", loaded("C:/two"));
     cx.simulate_keystrokes("ctrl-a ctrl-shift-a");
     assert_eq!(
         shelf_paths(cx),
         [
-            (PathBuf::from(r"C:\one\a.txt"), false, false),
-            (PathBuf::from(r"C:\two\sub"), true, false),
-            (PathBuf::from(r"C:\two\c.txt"), false, false),
+            (PathBuf::from("C:/one/a.txt"), false, false),
+            (PathBuf::from("C:/two/sub"), true, false),
+            (PathBuf::from("C:/two/c.txt"), false, false),
         ]
     );
 
     // "Copy here" copies them all into the current folder and keeps them on the shelf.
     view.update(cx, |v, cx| {
-        v.navigate(PathBuf::from(r"C:\dest"), NavKind::New, cx);
+        v.navigate(PathBuf::from("C:/dest"), NavKind::New, cx);
     });
-    wait_until(cx, &view, "dest", loaded(r"C:\dest"));
+    wait_until(cx, &view, "dest", loaded("C:/dest"));
     view.update(cx, |v, cx| v.shelf_to_here(false, cx));
     wait_shell("copy", || !shell.ops().is_empty());
     assert_eq!(
         shell.ops()[0],
         FileOp::Copy {
             sources: vec![
-                PathBuf::from(r"C:\one\a.txt"),
-                PathBuf::from(r"C:\two\sub"),
-                PathBuf::from(r"C:\two\c.txt"),
+                PathBuf::from("C:/one/a.txt"),
+                PathBuf::from("C:/two/sub"),
+                PathBuf::from("C:/two/c.txt"),
             ],
-            dest: PathBuf::from(r"C:\dest"),
+            dest: PathBuf::from("C:/dest"),
         }
     );
     cx.run_until_parked();
@@ -427,19 +427,19 @@ fn shelf_collects_items_and_copies_or_moves_them(cx: &mut TestAppContext) {
         source: view.downgrade(),
         ix: 0,
         shelf: Some(ShelfDrag {
-            paths: Arc::new(vec![PathBuf::from(r"C:\one\a.txt")]),
+            items: Arc::new(vec![(PathBuf::from("C:/one/a.txt"), false)]),
             kind: FileKind::Text,
         }),
     };
     cx.update(|window, cx| {
-        crate::explorer::drop_into(&dragged, PathBuf::from(r"C:\two\sub"), window, cx);
+        crate::explorer::drop_into(&dragged, PathBuf::from("C:/two/sub"), window, cx);
     });
     wait_shell("drag copy", || shell.ops().len() == 2);
     assert_eq!(
         shell.ops()[1],
         FileOp::Copy {
-            sources: vec![PathBuf::from(r"C:\one\a.txt")],
-            dest: PathBuf::from(r"C:\two\sub"),
+            sources: vec![PathBuf::from("C:/one/a.txt")],
+            dest: PathBuf::from("C:/two/sub"),
         }
     );
 

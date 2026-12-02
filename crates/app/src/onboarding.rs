@@ -30,10 +30,22 @@ pub(crate) enum Source {
     Opus,
     /// macOS Finder.
     Finder,
+    /// GNOME Files (Nautilus) and KDE Dolphin: what a Linux desktop hides and how it opens.
+    LinuxDesktop,
 }
 
 impl Source {
-    pub(crate) const ALL: [Self; 4] = [Self::Explorer, Self::Commander, Self::Opus, Self::Finder];
+    /// The tiles, the system's own file manager first.
+    pub(crate) const ALL: [Self; 4] = if cfg!(windows) {
+        [Self::Explorer, Self::Commander, Self::Opus, Self::Finder]
+    } else {
+        [
+            Self::LinuxDesktop,
+            Self::Commander,
+            Self::Opus,
+            Self::Finder,
+        ]
+    };
 
     /// The program names on its tile.
     pub(crate) fn label(self) -> Cow<'static, str> {
@@ -43,6 +55,7 @@ impl Source {
             Self::Commander => Cow::Borrowed("Total / Double Commander"),
             Self::Opus => Cow::Borrowed("Directory Opus / XYplorer"),
             Self::Finder => Cow::Borrowed("macOS Finder"),
+            Self::LinuxDesktop => t!("onboarding.from_linux_desktop"),
         }
     }
 
@@ -53,6 +66,7 @@ impl Source {
             Self::Commander => COMMANDER,
             Self::Opus => OPUS,
             Self::Finder => FINDER,
+            Self::LinuxDesktop => LINUX_DESKTOP,
         }
     }
 
@@ -60,6 +74,15 @@ impl Source {
     pub(crate) fn apply(self, s: &mut Settings) {
         for item in self.items() {
             item.apply(s);
+        }
+        // The Linux tile follows the desktop in one thing a preset can't know: Dolphin opens with
+        // a single click and GNOME Files with a double one.
+        #[cfg(target_os = "linux")]
+        if self == Self::LinuxDesktop
+            && crate::platform::linux::desktop_settings::Desktop::probe().click
+                == Some(arke_platform::linux::desktop_settings::Click::Single)
+        {
+            s.single_click = true;
         }
     }
 
@@ -140,6 +163,16 @@ const FINDER: &[Item] = &[
     Item::NewTab(NewTabAction::Home),
     Item::Start(StartLocation::HomePage),
     Item::ConfirmRecycle(false),
+];
+
+/// GNOME Files and KDE Dolphin: dot files hidden (the only hidden there is on Linux), folders
+/// first in Dolphin and mixed in GNOME Files (Arke's default stays), double click in GNOME Files
+/// and a single one in Dolphin (the first-run wizard follows the desktop in this; the tile says
+/// double click, Arke's default).
+const LINUX_DESKTOP: &[Item] = &[
+    Item::SingleClick(false),
+    Item::ShowHidden(false),
+    Item::HideDotfiles(true),
 ];
 
 /// One setting a preset sets, with its value.
@@ -236,7 +269,7 @@ impl Item {
             Self::ShowExtensions(_) => t!("settings.show_extensions"),
             Self::ExtensionColumn(_) => column(t!("col.extension")),
             Self::TypeColumn(_) => column(t!("col.type")),
-            Self::AttributesColumn(_) => column(t!("col.attributes")),
+            Self::AttributesColumn(_) => column(crate::prefs::Col::Attributes.label()),
             Self::FullDates(_) => t!("settings.dates"),
             Self::DecimalSizes(_) => t!("settings.size_units"),
             Self::FolderSizes(_) => t!("settings.folder_sizes"),
@@ -318,7 +351,7 @@ fn sort_name(by: SortBy) -> Cow<'static, str> {
         SortBy::Size => t!("col.size"),
         SortBy::Created => t!("col.created"),
         SortBy::Extension => t!("col.extension"),
-        SortBy::Attributes => t!("col.attributes"),
+        SortBy::Attributes => crate::prefs::Col::Attributes.label(),
     }
 }
 

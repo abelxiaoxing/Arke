@@ -1,0 +1,527 @@
+Negotiate clipboard MIME types using the seat input serial. Keep drag sources, primary selection and clipboard offer ownership independent.
+
+diff --git a/src/linux/platform.rs b/src/linux/platform.rs
+index c9bbd2defd8f37c2a5f1d01928828ec11cf4e133..accdd17af63955519950f6c2a12de11af0d9aa81 100644
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -1162,6 +1162,14 @@ impl Platform for LinuxPlatform {
+         self.connection.borrow().write_to_primary(item)
+     }
+ 
++    #[cfg(feature = "wayland")]
++    fn mime_clipboard(&self) -> Option<Rc<dyn gpui::MimeClipboard>> {
++        match &*self.connection.borrow() {
++            DisplayConnection::Wayland(connection) => Some(connection.mime_clipboard()),
++            _ => None,
++        }
++    }
++
+     fn write_to_clipboard(&self, item: ClipboardItem) {
+         self.connection.borrow().write_to_clipboard(item)
+     }
+diff --git a/src/linux/wayland/client.rs b/src/linux/wayland/client.rs
+index a483f4ace24bbb1d138fe80304a72fa14c6aee00..53ded2ac1cedfd7affc6b73dafbb6e254a3e5cf0 100644
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -512,15 +512,17 @@ where
+     }
+ }
+ 
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[derive(Debug)]
+ pub(crate) enum DataSourceKind {
+-    Clipboard,
+-    Drag,
++    Clipboard {
++        item: std::sync::Arc<gpui::ClipboardItem>,
++        generation: u32,
++    },
++    Drag(Vec<u8>),
+ }
+ 
+ pub(crate) struct ExternalDrag {
+     source: wl_data_source::WlDataSource,
+-    bytes: Vec<u8>,
+     window: WaylandWindowStatePtr,
+ }
+ 
+@@ -560,6 +562,13 @@ pub(crate) enum PendingActivation {
+ }
+ 
+ impl WaylandClientState {
++    // The compositor first announces an offer and its types, then assigns it to either the
++    // clipboard or a drag. Only that consumer may destroy the protocol object.
++    fn take_offer(&mut self, id: &WlDataOffer) -> Option<DataOffer<WlDataOffer>> {
++        let index = self.data_offers.iter().position(|o| o.inner == *id)?;
++        Some(self.data_offers.swap_remove(index))
++    }
++
+     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
+         let Some(startup_activation_token) = self.startup_activation_token.take() else {
+             return;
+@@ -696,17 +705,16 @@ impl WaylandClientStatePtr {
+         }
+ 
+         let serial = state.serial_tracker.get(SerialKind::MousePress);
+-        let source =
+-            data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
++        let source = data_device_manager.create_data_source(
++            &state.globals.qh,
++            DataSourceKind::Drag(uri_list.into_bytes()),
++        );
+         source.offer(FILE_LIST_MIME_TYPE.to_string());
+-        source.set_actions(DndAction::Copy | DndAction::Move);
++        // An external recipient gets a copy. Never promise to delete the source on finish.
++        source.set_actions(DndAction::Copy);
+         data_device.start_drag(Some(&source), surface, None, serial.as_raw());
+ 
+-        state.external_drag = Some(ExternalDrag {
+-            source,
+-            bytes: uri_list.into_bytes(),
+-            window,
+-        });
++        state.external_drag = Some(ExternalDrag { source, window });
+         true
+     }
+ 
+@@ -1458,29 +1466,13 @@ impl WaylandConnection {
+         }
+     }
+ 
++    pub(crate) fn mime_clipboard(&self) -> Rc<dyn gpui::MimeClipboard> {
++        Rc::new(WaylandClientStatePtr(Rc::downgrade(&self.0)))
++    }
++
+     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
+-        let mut state = self.0.borrow_mut();
+-        let (Some(data_device_manager), Some(data_device)) = (
+-            state.globals.data_device_manager.clone(),
+-            state.data_device.clone(),
+-        ) else {
+-            return;
+-        };
+-        if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
+-            state.clipboard.set(item);
+-            let Some(serial) = state.serial_tracker.selection_serial() else {
+-                log::warn!(
+-                    "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
+-                );
+-                return;
+-            };
+-            let data_source = data_device_manager
+-                .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
+-            for mime_type in TEXT_MIME_TYPES {
+-                data_source.offer(mime_type.to_string());
+-            }
+-            data_source.offer(state.clipboard.self_mime());
+-            data_device.set_selection(Some(&data_source), serial.as_raw());
++        if let Err(error) = self.mime_clipboard().write(item) {
++            log::debug!("Wayland clipboard: {error}");
+         }
+     }
+ 
+@@ -2837,6 +2829,86 @@ impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ObjectId>
+     }
+ }
+ 
++impl gpui::MimeClipboard for WaylandClientStatePtr {
++    fn observe(&self, listener: gpui::ClipboardOfferListener) {
++        if let Some(client) = self.0.upgrade() {
++            client.borrow_mut().clipboard.observe(listener);
++        }
++    }
++
++    fn write(&self, item: gpui::ClipboardItem) -> anyhow::Result<u32> {
++        let client = self
++            .0
++            .upgrade()
++            .ok_or_else(|| anyhow::anyhow!("Wayland disconnected"))?;
++        let mut state = client.borrow_mut();
++        let manager = state
++            .globals
++            .data_device_manager
++            .clone()
++            .ok_or_else(|| anyhow::anyhow!("no Wayland data device manager"))?;
++        let device = state
++            .data_device
++            .clone()
++            .ok_or_else(|| anyhow::anyhow!("no Wayland data device"))?;
++        anyhow::ensure!(
++            state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some(),
++            "clipboard requires focus"
++        );
++        let serial = state
++            .serial_tracker
++            .selection_serial()
++            .ok_or_else(|| anyhow::anyhow!("clipboard requires a keyboard or pointer press"))?;
++        let mut formats: Vec<_> = item
++            .entries
++            .iter()
++            .filter_map(|entry| match entry {
++                gpui::ClipboardEntry::Mime { mime_type, .. } => Some(mime_type.clone()),
++                _ => None,
++            })
++            .collect();
++        if item.text().is_some() {
++            formats.extend(TEXT_MIME_TYPES.iter().map(|s| s.to_string()));
++        }
++        let item = std::sync::Arc::new(item);
++        let generation = state.clipboard.set(item.clone(), formats.clone());
++        let source = manager.create_data_source(
++            &state.globals.qh,
++            DataSourceKind::Clipboard { item, generation },
++        );
++        for mime in &formats {
++            source.offer(mime.clone());
++        }
++        source.offer(state.clipboard.selection_marker());
++        device.set_selection(Some(&source), serial.as_raw());
++        Ok(generation)
++    }
++
++    fn read(&self, types: &[&str]) -> Option<(u32, gpui::Task<anyhow::Result<Vec<u8>>>)> {
++        let client = self.0.upgrade()?;
++        let state = client.borrow();
++        state
++            .clipboard
++            .read_mime(types, &state.common.borrow().background_executor)
++    }
++
++    fn clear_if(&self, generation: u32) {
++        let Some(client) = self.0.upgrade() else {
++            return;
++        };
++        let mut state = client.borrow_mut();
++        if !state.clipboard.owns(generation) {
++            return;
++        }
++        state.clipboard.release();
++        if let (Some(device), Some(serial)) =
++            (&state.data_device, state.serial_tracker.selection_serial())
++        {
++            device.set_selection(None, serial.as_raw());
++        }
++    }
++}
++
+ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+     fn event(
+         this: &mut Self,
+@@ -2853,22 +2925,10 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+             // Clipboard
+             wl_data_device::Event::DataOffer { id: data_offer } => {
+                 state.data_offers.push(DataOffer::new(data_offer));
+-                if state.data_offers.len() > 2 {
+-                    // At most we store a clipboard offer and a drag and drop offer.
+-                    state.data_offers.remove(0).inner.destroy();
+-                }
+             }
+             wl_data_device::Event::Selection { id: data_offer } => {
+-                if let Some(offer) = data_offer {
+-                    let offer = state
+-                        .data_offers
+-                        .iter()
+-                        .find(|wrapper| wrapper.inner.id() == offer.id());
+-                    let offer = offer.cloned();
+-                    state.clipboard.set_offer(offer);
+-                } else {
+-                    state.clipboard.set_offer(None);
+-                }
++                let offer = data_offer.and_then(|id| state.take_offer(&id));
++                state.clipboard.set_offer(offer);
+             }
+ 
+             // Drag and drop
+@@ -2880,10 +2940,18 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                 id: data_offer,
+             } => {
+                 state.serial_tracker.update(SerialKind::DataDevice, serial);
+-                if let Some(data_offer) = data_offer {
++                if let Some(offer) = data_offer.and_then(|id| state.take_offer(&id)) {
++                    let data_offer = offer.inner.clone();
+                     let Some(drag_window) = get_window(&mut state, &surface.id()) else {
++                        data_offer.destroy();
+                         return;
+                     };
++                    if !offer.has_mime_type(FILE_LIST_MIME_TYPE) {
++                        data_offer.accept(serial, None);
++                        data_offer.destroy();
++                        return;
++                    }
++                    data_offer.accept(serial, Some(FILE_LIST_MIME_TYPE.to_owned()));
+                     let uri_read_generation = state.drag.begin_uri_read();
+ 
+                     const ACTIONS: DndAction = DndAction::Copy;
+@@ -2913,6 +2981,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                                 Ok(list) => list,
+                                 Err(err) => {
+                                     log::error!("error reading drag and drop pipe: {err:?}");
++                                    data_offer.destroy();
+                                     return;
+                                 }
+                             };
+@@ -3003,14 +3072,6 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+         let mut state = client.borrow_mut();
+ 
+         if let wl_data_offer::Event::Offer { mime_type } = event {
+-            // Drag and drop
+-            if mime_type == FILE_LIST_MIME_TYPE {
+-                let serial = state.serial_tracker.get(SerialKind::DataDevice);
+-                let mime_type = mime_type.clone();
+-                data_offer.accept(serial.as_raw(), Some(mime_type));
+-            }
+-
+-            // Clipboard
+             if let Some(offer) = state
+                 .data_offers
+                 .iter_mut()
+@@ -3035,28 +3096,32 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+         let mut state = client.borrow_mut();
+ 
+         match (kind, event) {
+-            (DataSourceKind::Clipboard, wl_data_source::Event::Send { mime_type, fd }) => {
+-                state.clipboard.send(mime_type, fd);
++            (
++                DataSourceKind::Clipboard { item, .. },
++                wl_data_source::Event::Send { mime_type, fd },
++            ) => {
++                if let Some(bytes) = super::clipboard::bytes_for(item, &mime_type) {
++                    state.clipboard.send_bytes(fd, bytes);
++                }
+             }
+-            (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
++            (DataSourceKind::Clipboard { generation, .. }, wl_data_source::Event::Cancelled) => {
++                state.clipboard.cancel(*generation);
+                 data_source.destroy();
+             }
+-            (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
+-                let Some(external_drag) = state.external_drag.as_ref() else {
+-                    return;
+-                };
+-                let bytes = external_drag.bytes.clone();
+-                state.clipboard.send_bytes(fd, bytes);
++            (DataSourceKind::Drag(bytes), wl_data_source::Event::Send { fd, mime_type }) => {
++                if mime_type == FILE_LIST_MIME_TYPE {
++                    state.clipboard.send_bytes(fd, bytes.clone());
++                }
+             }
+             (
+-                DataSourceKind::Drag,
++                DataSourceKind::Drag(_),
+                 wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled,
+             ) => {
+-                let Some(external_drag) = state.external_drag.take() else {
++                data_source.destroy();
++                let Some(external_drag) = state.external_drag.take_if(|d| &d.source == data_source)
++                else {
+                     return;
+                 };
+-                external_drag.source.destroy();
+-
+                 let input = PlatformInput::FileDrop(FileDropEvent::Ended);
+                 drop(state);
+                 external_drag.window.handle_input(input);
+diff --git a/src/linux/wayland/clipboard.rs b/src/linux/wayland/clipboard.rs
+index 86dc7da97b97834acc32206b4b31b143b77b4967..2763946b41b79d4dc43b293e60bfa8d4ee6aeb57 100644
+--- a/src/linux/wayland/clipboard.rs
++++ b/src/linux/wayland/clipboard.rs
+@@ -27,7 +27,11 @@ pub(crate) struct Clipboard {
+     self_mime: String,
+ 
+     // Internal clipboard
+-    contents: Option<ClipboardItem>,
++    contents: Option<std::sync::Arc<ClipboardItem>>,
++    generation: u32,
++    formats: Vec<String>,
++    listener: Option<gpui::ClipboardOfferListener>,
++    owned: bool,
+     primary_contents: Option<ClipboardItem>,
+ 
+     // External clipboard
+@@ -72,7 +76,7 @@ impl<T: ReceiveData> DataOffer<T> {
+         self.mime_types.push(mime_type)
+     }
+ 
+-    fn has_mime_type(&self, mime_type: &str) -> bool {
++    pub(super) fn has_mime_type(&self, mime_type: &str) -> bool {
+         self.mime_types.iter().any(|t| t == mime_type)
+     }
+ 
+@@ -143,6 +147,10 @@ impl Clipboard {
+             self_mime: format!("pid/{}", std::process::id()),
+ 
+             contents: None,
++            generation: 0,
++            formats: Vec::new(),
++            listener: None,
++            owned: false,
+             primary_contents: None,
+ 
+             cached_read: None,
+@@ -152,8 +160,62 @@ impl Clipboard {
+         }
+     }
+ 
+-    pub fn set(&mut self, item: ClipboardItem) {
++    pub fn observe(&mut self, listener: gpui::ClipboardOfferListener) {
++        listener(self.generation, &self.formats);
++        self.listener = Some(listener);
++    }
++
++    pub fn set(&mut self, item: std::sync::Arc<ClipboardItem>, formats: Vec<String>) -> u32 {
++        self.owned = true;
+         self.contents = Some(item);
++        self.replace_offer(None);
++        self.cached_read = None;
++        self.changed(formats);
++        self.generation
++    }
++
++    fn changed(&mut self, formats: Vec<String>) {
++        self.generation = self.generation.wrapping_add(1);
++        self.formats = formats;
++        if let Some(listener) = &self.listener {
++            listener(self.generation, &self.formats);
++        }
++    }
++
++    pub fn owns(&self, generation: u32) -> bool {
++        self.owned && self.generation == generation
++    }
++
++    pub fn selection_marker(&self) -> String {
++        format!("{}/{}", self.self_mime, self.generation)
++    }
++
++    pub fn read_mime(
++        &self,
++        types: &[&str],
++        executor: &gpui::BackgroundExecutor,
++    ) -> Option<(u32, gpui::Task<anyhow::Result<Vec<u8>>>)> {
++        let mime = types
++            .iter()
++            .copied()
++            .find(|ty| self.formats.iter().any(|f| f == ty))?;
++        let task = if self.owned {
++            let data = bytes_for(self.contents.as_ref()?, mime)?;
++            gpui::Task::ready(Ok(data))
++        } else {
++            let pipe = Pipe::new().ok()?;
++            let offer = self.current_offer.as_ref()?;
++            offer.inner.receive_data(mime.to_owned(), unsafe {
++                BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
++            });
++            drop(pipe.write);
++            let result = self.connection.flush();
++            executor.spawn(async move {
++                result?;
++                read_fd_with_timeout(pipe.read, PIPE_READ_TIMEOUT)
++            })
++        };
++        Some((self.generation, task))
+     }
+ 
+     pub fn set_primary(&mut self, item: ClipboardItem) {
+@@ -161,8 +223,49 @@ impl Clipboard {
+     }
+ 
+     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
++        if self.owned
++            && data_offer
++                .as_ref()
++                .is_none_or(|offer| offer.has_mime_type(&self.selection_marker()))
++        {
++            // Selection offers follow keyboard focus. Losing focus does not take our source's
++            // ownership away; only its Cancelled event (or another client's offer) does.
++            if let Some(offer) = data_offer {
++                offer.inner.destroy();
++            }
++            self.cached_read = None;
++            return;
++        }
++        self.owned = false;
++        self.contents = None;
+         self.cached_read = None;
+-        self.current_offer = data_offer;
++        let formats = data_offer
++            .as_ref()
++            .map_or_else(Vec::new, |offer| offer.mime_types.clone());
++        self.replace_offer(data_offer);
++        self.changed(formats);
++    }
++
++    fn replace_offer(&mut self, next: Option<DataOffer<WlDataOffer>>) {
++        if let Some(old) = std::mem::replace(&mut self.current_offer, next) {
++            old.inner.destroy();
++        }
++    }
++
++    /// Ends our ownership when the compositor cancels this generation's source.
++    pub fn cancel(&mut self, generation: u32) {
++        if self.owns(generation) {
++            self.release();
++        }
++    }
++
++    /// Ends our ownership and stops advertising the representations immediately.
++    pub fn release(&mut self) {
++        self.owned = false;
++        self.contents = None;
++        self.cached_read = None;
++        self.replace_offer(None);
++        self.changed(Vec::new());
+     }
+ 
+     pub fn set_primary_offer(&mut self, data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>) {
+@@ -174,12 +277,6 @@ impl Clipboard {
+         self.self_mime.clone()
+     }
+ 
+-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
+-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
+-            self.send_bytes(fd, text.as_bytes().to_owned());
+-        }
+-    }
+-
+     pub fn send_primary(&self, _mime_type: String, fd: OwnedFd) {
+         if let Some(text) = self
+             .primary_contents
+@@ -191,15 +288,14 @@ impl Clipboard {
+     }
+ 
+     pub fn read(&mut self) -> Option<ClipboardItem> {
++        if self.owned {
++            return self.contents.as_deref().cloned();
++        }
+         let offer = self.current_offer.as_ref()?;
+         if let Some(cached) = self.cached_read.clone() {
+             return Some(cached);
+         }
+ 
+-        if offer.has_mime_type(&self.self_mime) {
+-            return self.contents.clone();
+-        }
+-
+         let item = offer
+             .read_text(&self.connection)
+             .or_else(|| offer.read_image(&self.connection))?;
+@@ -255,3 +351,19 @@ impl Clipboard {
+             .unwrap();
+     }
+ }
++
++pub(super) fn bytes_for(item: &ClipboardItem, mime: &str) -> Option<Vec<u8>> {
++    item.entries
++        .iter()
++        .find_map(|entry| match entry {
++            ClipboardEntry::Mime { mime_type, bytes } if mime_type == mime => Some(bytes.clone()),
++            _ => None,
++        })
++        .or_else(|| {
++            TEXT_MIME_TYPES
++                .contains(&mime)
++                .then(|| item.text())
++                .flatten()
++                .map(String::into_bytes)
++        })
++}

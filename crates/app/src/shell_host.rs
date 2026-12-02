@@ -110,6 +110,7 @@ enum HostRequest {
     /// A drop for the shell (#553): the drop's data object, marshaled, dropped on `folder`'s drop
     /// target (`platform/src/windows/shell_drop.rs`). The host retires after it, as after a
     /// command: the folder's drag-and-drop handlers may go on working in it.
+    #[cfg(windows)]
     DropOn {
         id: u64,
         folder: PathBuf,
@@ -120,6 +121,7 @@ enum HostRequest {
     /// Ejecting an optical drive with the shell's `eject` verb on its root (a mounted image can't
     /// be released from a standard user's process otherwise). The host retires after it, as
     /// after a command.
+    #[cfg(windows)]
     Eject {
         id: u64,
         root: PathBuf,
@@ -139,8 +141,10 @@ enum Reply {
     /// A submenu filled as it is opened.
     Submenu(Vec<ShellMenuEntry>),
     /// A drop for the shell was taken.
+    #[cfg(windows)]
     Dropped,
     /// The drive was ejected.
+    #[cfg(windows)]
     Ejected,
 }
 
@@ -169,6 +173,7 @@ pub(crate) fn run() {
 }
 
 /// The reply to request `id` from what the platform call returned.
+#[cfg(windows)]
 fn host_reply(id: u64, result: Result<Reply, crate::shell::PlatformError>) -> HostReply {
     HostReply {
         id,
@@ -240,6 +245,7 @@ where
                     crate::platform::context_menu::release(session);
                     continue;
                 }
+                #[cfg(windows)]
                 HostRequest::DropOn {
                     id,
                     folder,
@@ -252,6 +258,7 @@ where
                         crate::platform::sys::drop_marshaled_on_folder(data, folder, keys, allowed);
                     host_reply(id, dropped.map(|()| Reply::Dropped))
                 }
+                #[cfg(windows)]
                 HostRequest::Eject { id, root } => {
                     invoked = true;
                     let ejected = crate::platform::sys::eject_with_shell_verb(root);
@@ -1202,6 +1209,7 @@ pub(crate) fn invoke(
 /// the spare takes its place. Waits for the drop target, at most [`QUERY_TIMEOUT`]: called on the
 /// UI thread while the drop is handled, since the source looks at the outcome once the drop
 /// returns.
+#[cfg(windows)]
 pub(crate) fn drop_on_folder(
     folder: &std::path::Path,
     data: Vec<u8>,
@@ -1251,6 +1259,7 @@ pub(crate) fn drop_on_folder(
 /// a mounted image (`platform/src/windows/eject.rs`). `None` when there is no host to run it in
 /// (the caller ejects the device instead); otherwise the outcome, with the reason on failure.
 /// The host then retires, as after a command, and the spare takes its place. Background thread.
+#[cfg(windows)]
 pub(crate) fn eject_with_verb(root: &std::path::Path) -> Option<Result<(), String>> {
     if !isolated() {
         return None;

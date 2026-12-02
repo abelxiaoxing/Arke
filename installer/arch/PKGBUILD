@@ -1,0 +1,50 @@
+# Maintainer: Arke contributors
+# The public v0.11.0 tag does not include this Linux port. Build an exact candidate:
+#   ARKE_SOURCE_URL=file:///absolute/path/to/Arke ARKE_SOURCE_COMMIT=<full-git-sha> makepkg
+# Use a fresh makepkg directory when changing remotes. No upstream tag is changed.
+pkgname=arke
+pkgver=0.11.0
+pkgrel=2
+pkgdesc="A fast file explorer: tabs, a tree sidebar, a path bar that searches as you type"
+arch=('x86_64')
+url="https://github.com/Koimsurai/Arke"
+license=('AGPL-3.0-only')
+depends=('libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'libbsd' 'libmd' 'libxau' 'libxdmcp' 'vulkan-icd-loader' 'plocate' 'fontconfig' 'wayland')
+makedepends=('git' 'rustup' 'clang' 'lld' 'pkgconf' 'python' 'cmake' 'make' 'protobuf')
+optdepends=('xdg-desktop-portal: desktop integration'
+            'ffmpeg: audio/video duration, dimensions and bitrate via ffprobe'
+            'vulkan-swrast: lavapipe, where there is no Vulkan driver'
+            'fcitx5: Chinese input in the address bar')
+options=('!lto' '!strip' '!debug')
+if [[ -z ${ARKE_SOURCE_URL:-} || ! ${ARKE_SOURCE_COMMIT:-} =~ ^[0-9a-f]{40}$ ]]; then
+  printf '%s\n' 'Set both ARKE_SOURCE_URL and ARKE_SOURCE_COMMIT (full 40-character commit ID) for the unpublished Linux port.' >&2
+  return 1
+fi
+source=("$pkgname::git+$ARKE_SOURCE_URL#commit=$ARKE_SOURCE_COMMIT")
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname"
+  # Select the same compiler without requesting the repository's Windows target or IDE tools.
+  local channel
+  channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+  if ! rustup run "$channel" rustc --version >/dev/null 2>&1; then
+    rustup toolchain install "$channel" --profile minimal
+  fi
+  export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
+  export ARKE_VERSION="$pkgver" ARKE_CHANNEL=dev ARKE_COMMIT="$(git rev-parse --short=8 HEAD)"
+  cargo +"$channel" build --locked --release -p arke-app --bin arke --target-dir "${CARGO_TARGET_DIR:-target}"
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 "${CARGO_TARGET_DIR:-target}/release/arke" "$pkgdir/usr/bin/arke"
+  install -Dm644 installer/linux/arke.desktop "$pkgdir/usr/share/applications/arke.desktop"
+  install -Dm644 installer/linux/arke.appdata.xml "$pkgdir/usr/share/metainfo/arke.appdata.xml"
+  sed -i "s/@@VERSION@@/$pkgver/; s/@@DATE@@/$(git show -s --format=%cs HEAD)/" "$pkgdir/usr/share/metainfo/arke.appdata.xml"
+  for size in 32 96; do
+    install -Dm644 "crates/app/assets/brand/arke-$size.png" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/arke.png"
+  done
+  install -Dm644 crates/app/assets/brand/arke.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/arke.svg"
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE THIRD_PARTY_LICENSES.md THIRD_PARTY_NOTICES.md
+}

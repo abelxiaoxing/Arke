@@ -1,4 +1,4 @@
-//! Build info and Windows resources.
+//! Build info for every target, and the Windows resources.
 //!
 //! - Version, channel, commit and update source come from env vars set by `cargo xtask build`;
 //!   unset means a dev build. `build_info.rs` reads them with `env!`.
@@ -7,8 +7,9 @@
 //!   - `ARKE_CHANNEL`: `stable`, `rc`, `nightly`; defaults to `dev`
 //!   - `ARKE_COMMIT`: short commit hash; defaults to asking git
 //!   - `ARKE_RELEASES_REPO`: GitHub repo with releases (`owner/name`); empty disables update checks
-//! - Icon and file version info (`arke.rc` template). The icon is generated from SVG by
-//!   `cargo run -p genicon`.
+//! - What's new in an RC or nightly build (`OUT_DIR/pending_changesets.txt`).
+//! - Windows only: icon and file version info (`arke.rc` template). The icon is generated from
+//!   SVG by `cargo run -p genicon`.
 
 #![expect(
     clippy::panic,
@@ -144,11 +145,22 @@ fn common_dir(git: &Path) -> PathBuf {
 }
 
 fn main() {
-    // Arke uses Windows APIs throughout: say so up front instead of failing deep in the build.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    // The build info and the changesets are for every target; the resources at the end are
+    // Windows only, like the rest of `win*.rs`.
+    let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(arke_portable_helper)");
+    if target == "linux" {
+        println!("cargo:rerun-if-env-changed=ARKE_FILE_HELPER");
+        if let Ok(path) = std::env::var("ARKE_FILE_HELPER") {
+            println!("cargo:rerun-if-changed={path}");
+            println!("cargo:rustc-cfg=arke_portable_helper");
+        }
+    }
+    let windows = target == "windows";
+    if !windows && target != "linux" {
         println!(
-            "cargo::error=Arke builds for Windows only for now. See \"Will there be a Linux or \
-             macOS version?\" in the README: https://github.com/Koimsurai/Arke#faq"
+            "cargo::error=Arke builds for Windows and Linux only for now. See \"Will there be a \
+             Linux or macOS version?\" in the README: https://github.com/Koimsurai/Arke#faq"
         );
         return;
     }
@@ -187,13 +199,13 @@ fn main() {
     pending_changesets(&manifest, &channel);
     delay_load();
 
-    println!("cargo:rerun-if-changed=arke.rc");
-    println!("cargo:rerun-if-changed=assets/brand/arke.ico");
     // `rust_i18n::i18n!` reads the translations at compile time.
     println!("cargo:rerun-if-changed=locales");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    if !windows {
         return;
     }
+    println!("cargo:rerun-if-changed=arke.rc");
+    println!("cargo:rerun-if-changed=assets/brand/arke.ico");
     // File versions are four numbers only: 0.2.0-rc.1 -> 0,2,0,0
     let numbers: Vec<u32> = version
         .split(['-', '+'])

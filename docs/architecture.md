@@ -30,9 +30,9 @@ copies with them ([third_party/README.md](../third_party/README.md)).
 ## The platform layer
 
 Everything that calls the operating system lives in `arke-platform`, one module per system
-(`arke_platform::windows`; Linux and macOS get theirs beside it). Its root modules (`types`,
-`error`, `paths`, `http`, `takeover`, `tray`, `menu_handler`) hold the neutral types every
-system shares.
+(`arke_platform::windows`, `arke_platform::linux`; macOS gets its own beside them). Its root
+modules (`types`, `error`, `paths`, `http`, `takeover`, `tray`, `menu_handler`) hold the neutral
+types every system shares.
 
 The app sees the platform through `crates/app/src/platform.rs`:
 
@@ -49,7 +49,13 @@ passes it in. The text users see for a platform error is the app's: `PlatformErr
 
 Code that only exists on Windows by nature (the uninstaller, the legacy tools) is declared under
 `#[cfg(windows)]` and may call `arke_platform::windows` directly. Everything else goes through the
-facades, so a port adds modules instead of editing shared code.
+facades, so a port adds modules instead of editing shared code: the Linux port did
+(`crates/app/src/platform/linux.rs`, `crates/platform/src/linux/`; [linux.md](linux.md)).
+
+Shared code that does compare paths does it in lower case (Windows' rule); on Linux, where a
+file system is usually case-sensitive, that merges what differs in case only (two folders' view
+settings, their tabs). `arke_core::name` keeps file names that are no UTF-8 whole, as text
+with the bytes in invisible characters; `RealFs` decodes them before the system is asked.
 
 ## Shared helpers
 

@@ -1,4 +1,4 @@
-//! Arke: a file explorer for Windows that never hangs.
+//! Arke: a file explorer for Windows and Linux.
 //!
 //! Usage:
 //!   arke [path]
@@ -9,6 +9,7 @@
 //!   arke [folder] --bench list [--bench-out file]   list and sort 100,000 items headless
 //!                                           (see `bench_list.rs`)
 //!   arke --no-resident [path]   don't use or become the resident process
+//!   arke --resident [path]      opt into Linux residency; ordinary launches use an existing one
 //!   arke --quit                 quit the resident process
 //!   arke --api <json>           an integration API request; prints the JSON reply (see `api.rs`
 //!                               and `docs/integration.md`)
@@ -26,8 +27,7 @@
 //!                               `platform/windows/folder_com.rs`
 //!   arke --com-check            (internal) whether COM reaches that class
 //!
-//! By default the first Arke stays in the background after its last window closes, so later
-//! launches only open a window without reinitializing the GPU. See `instance.rs`.
+//! Windows becomes resident by default. Linux only stays windowless with a registered tray host.
 
 // Tests may unwrap and panic.
 #![cfg_attr(
@@ -39,6 +39,13 @@
         clippy::panic,
         reason = "a failing test should stop right there"
     )
+)]
+// On Linux nothing calls what is Windows' own yet (the resident process's protocol, the shell's
+// menu host, the thumbnail host, cloud sync roots...), so the compiler sees it as unused there.
+// It is kept as it is until each has its Linux counterpart or is declared for Windows alone.
+#![cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "Windows-only code nothing calls on Linux yet")
 )]
 
 // First, so the `tn!` macro is visible in every module below.
@@ -102,6 +109,8 @@ mod settings;
 mod shelf;
 mod shell;
 mod shell_host;
+#[cfg(target_os = "linux")]
+mod shell_prompts;
 mod spring;
 mod thumb_host;
 mod touch_hold;
@@ -111,6 +120,7 @@ mod update;
 mod update_quiet;
 mod update_route;
 mod update_sig;
+#[cfg(windows)]
 mod video_host;
 mod whats_new;
 mod workspace;
@@ -158,7 +168,10 @@ struct Args {
     path: Option<PathBuf>,
     bench: Option<BenchArg>,
     bench_out: Option<PathBuf>,
+    /// Hand off to a resident instance when one exists; `--no-resident` bypasses it.
     resident: bool,
+    /// If handoff finds no instance, become resident (Windows default; opt-in on Linux).
+    become_resident: bool,
     quit: bool,
     /// Stay in the background without opening a window (used for autostart at Windows sign-in)
     background: bool,
@@ -197,6 +210,7 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
         bench: None,
         bench_out: None,
         resident: true,
+        become_resident: cfg!(windows),
         quit: false,
         background: false,
         page: None,
@@ -218,6 +232,11 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
             }
             Some("--bench-out") => args.bench_out = it.next().map(PathBuf::from),
             Some("--no-resident") => args.resident = false,
+            #[cfg(target_os = "linux")]
+            Some("--resident") => {
+                args.resident = true;
+                args.become_resident = true;
+            }
             Some("--quit") => args.quit = true,
             Some("--background") => args.background = true,
             // Win+E's registration (platform/windows/folder_handler.rs). It used to open Home; now
@@ -260,8 +279,12 @@ fn parse_args_from(mut it: impl Iterator<Item = std::ffi::OsString>) -> Args {
 /// A folder argument as the shell passes it. The registered command is `"arke.exe" "%1"`, and for a
 /// drive root `%1` ends in a backslash (`"C:\"`), which the command line rules read as an escaped
 /// quote: the argument arrives as `C:"`. The quote is the leftover of that, so it goes and the
-/// backslash comes back.
+/// backslash comes back. Linux passes a path as it is (a quote and a backslash are ordinary
+/// characters in a name there).
 fn path_arg(arg: &std::ffi::OsStr) -> PathBuf {
+    if !cfg!(windows) {
+        return PathBuf::from(arg);
+    }
     let mut units: Vec<u16> = platform::sys::os_str_to_wide(arg);
     if units.last() == Some(&u16::from(b'"')) {
         units.pop();
@@ -319,6 +342,12 @@ const INDEXD_ARG: &str = "--indexd";
 /// Runs Arke with this process's command line: what `arke.exe` does (its `main` only calls
 /// this). Returns the process's exit code.
 pub fn run() -> std::process::ExitCode {
+    // `arke --elevated-helper <plan>`: the root's part of a file operation (Linux), started by
+    // polkit or sudo; it runs the plan file and prints what failed, with no window.
+    #[cfg(target_os = "linux")]
+    if let Some(code) = arke_platform::linux::elevate::helper_cli(std::env::args_os().skip(1)) {
+        return code;
+    }
     text_input::set_edit_labels(edit_label);
     let args = text_args();
     #[cfg(windows)]
@@ -398,6 +427,12 @@ pub fn run() -> std::process::ExitCode {
     if args.bench == Some(BenchArg::List) {
         return bench_list::run(args.path.as_deref(), args.bench_out.as_deref());
     }
+    // Before anything is initialized: where no window can be shown, say so and stop.
+    if let Err(why) = platform::display_server() {
+        bench_index::console::attach();
+        bench_index::console::stderr(&format!("arke: {why}\n"));
+        return std::process::ExitCode::FAILURE;
+    }
     app_main(args);
     std::process::ExitCode::SUCCESS
 }
@@ -407,7 +442,11 @@ pub fn run() -> std::process::ExitCode {
     reason = "Startup order (args, handoff to the resident process, window, settings-driven pieces) reads best top to bottom in one place"
 )]
 fn app_main(mut args: Args) {
-    if run_shell_host() || run_thumb_host() || run_video_host() {
+    #[cfg(windows)]
+    if run_video_host() {
+        return;
+    }
+    if run_shell_host() || run_thumb_host() {
         return;
     }
     // Launched by the old version (auto-update): wait for it to exit before taking over residency.
@@ -421,6 +460,7 @@ fn app_main(mut args: Args) {
     crashlog::init();
     // Before any window or the jump list: they go by Arke's AppUserModelID, and a window pinned to
     // the taskbar starts a plain Arke, not this process's command line (#589).
+    #[cfg(windows)]
     platform::sys::take_taskbar_identity();
     platform::sys::refresh_ui_settings();
     rust_i18n::set_locale(&platform::sys::ui_locale());
@@ -509,7 +549,7 @@ fn app_main(mut args: Args) {
                 new_window: args.new_window,
             })
         };
-        match hand_off(&request) {
+        match hand_off(&request, args.become_resident) {
             HandOff::Done => {
                 // A "Show in folder" caller may still be selecting: stay until the stand-in
                 // shell window is done.
@@ -522,7 +562,7 @@ fn app_main(mut args: Args) {
             // with it; failing that, a window here without residency.
             outcome if elevated => {
                 // Closes the pipe first, so the new copy can become the resident Arke.
-                drop(outcome);
+                let_go(outcome);
                 if !relaunch_tried && platform::sys::start_unelevated(admin) {
                     crashlog::flush(Duration::from_millis(200));
                     return;
@@ -570,6 +610,7 @@ fn app_main(mut args: Args) {
     };
     app.run(move |cx: &mut App| {
         start_type_names(cx);
+        platform::start(cx);
         platform::sys::sync_ui_settings(cx);
         frame_probe::init();
         // Settings load in the background; benchmarks neither read nor write, so test folders don't
@@ -638,12 +679,19 @@ fn app_main(mut args: Args) {
         let api_queue = start_api(cx, &services);
         if bench.is_none() {
             follow_drive_removals(cx, Arc::clone(&services.remotes));
+            #[cfg(all(target_os = "linux", not(test)))]
+            follow_autostart_setting(&store, &services, cx);
         }
         if resident && bench.is_none() {
             install_tray(cx, &services, &store);
-            follow_autostart_setting(&store, &services, cx);
-            follow_takeover_setting(&store, &services, cx);
-            follow_win_e_hook(&store, &services, cx);
+            #[cfg(windows)]
+            {
+                follow_autostart_setting(&store, &services, cx);
+                follow_takeover_setting(&store, &services, cx);
+                follow_win_e_hook(&store, &services, cx);
+            }
+            #[cfg(target_os = "linux")]
+            platform::linux::shortcuts::follow(&store, &services, cx);
         }
         // The key that brings Arke forward from any program (#293); none is set by default.
         if bench.is_none() {
@@ -660,8 +708,11 @@ fn app_main(mut args: Args) {
         if bench.is_none() {
             platform::takeover::follow_registration(&store, resident, cx);
         }
+        // The jump list and the Start menu are Windows' own.
         if bench.is_none() {
+            #[cfg(windows)]
             follow_jump_list(&store, cx);
+            #[cfg(windows)]
             follow_start_menu_setting(&store, &services, cx);
             follow_pin_identity(&store, &services, cx);
         }
@@ -737,12 +788,15 @@ fn app_main(mut args: Args) {
         if let Some(listener) = listener {
             start_resident_service(cx, listener, services, api_queue);
             quit_with_last_window_unless_resident(cx);
+            #[cfg(target_os = "linux")]
+            follow_linux_tray_host(&store, background || !first_window_opened, cx);
             resident::watch(cx);
             if background {
                 resident::enter(cx);
             }
         }
         if !benchmarking {
+            #[cfg(windows)]
             prewarm_shell_host();
             // What the system drive's Recycle Bin holds, for the first delete (#379).
             platform::sys::warm_up_recycle_bin();
@@ -788,9 +842,8 @@ fn follow_drive_removals(cx: &mut App, remotes: Arc<arke_remote::Remotes>) {
     .detach();
 }
 
-/// "Start at Windows sign-in": when on, put a shortcut in the Startup folder pointing at the
-/// current exe (rewritten every launch so it follows a moved exe); when off, delete it. Runs in the
-/// background, no registry.
+/// Keep the sign-in entry pointed at this executable. Serialize XDG entry changes so quickly
+/// switching the setting off cannot race an earlier write that enables it.
 fn follow_autostart_setting(
     store: &gpui::Entity<settings::SettingsStore>,
     services: &Services,
@@ -802,9 +855,33 @@ fn follow_autostart_setting(
         return;
     }
     let shell = Arc::clone(&services.shell);
+    #[cfg(windows)]
+    let post = move |wanted| {
+        let shell = Arc::clone(&shell);
+        explorer::spawn_thread("autostart", move || {
+            if let Err(err) = shell.set_autostart(wanted) {
+                log::warn!("autostart shortcut not updated: {err}");
+            }
+        });
+    };
+    #[cfg(target_os = "linux")]
+    let post = {
+        let (changes, requests) = flume::unbounded();
+        cx.background_executor()
+            .spawn(async move {
+                while let Ok(wanted) = requests.recv_async().await {
+                    if let Err(err) = shell.set_autostart(wanted) {
+                        log::warn!("autostart entry not updated: {err}");
+                    }
+                }
+            })
+            .detach();
+        move |wanted| {
+            let _ = changes.send(wanted);
+        }
+    };
     let mut applied: Option<bool> = None;
-    cx.observe(store, move |store, cx| {
-        let store = store.read(cx);
+    let mut apply = move |store: &settings::SettingsStore| {
         // Before settings load the values are defaults; don't delete the shortcut based on them.
         if !store.loaded {
             return;
@@ -813,25 +890,25 @@ fn follow_autostart_setting(
         if applied == Some(wanted) {
             return;
         }
-        // First time seeing "off" and never on before: no need to touch the filesystem.
+        // On Windows an initial "off" has never created a shortcut. Linux also cleans up
+        // a stale *managed* XDG entry if the user has disabled autostart outside this process.
         let first = applied.is_none();
         applied = Some(wanted);
-        if first && !wanted {
+        if cfg!(windows) && first && !wanted {
             return;
         }
-        let shell = Arc::clone(&shell);
-        explorer::spawn_thread("autostart", move || {
-            if let Err(err) = shell.set_autostart(wanted) {
-                log::warn!("autostart shortcut not updated: {err}");
-            }
-        });
-    })
-    .detach();
+        post(wanted);
+    };
+    #[cfg(target_os = "linux")]
+    apply(store.read(cx));
+    cx.observe(store, move |store, cx| apply(store.read(cx)))
+        .detach();
 }
 
 /// "Add to the Start menu": when on, write the Start menu shortcut at every start (so it follows a
 /// moved exe) and whenever it is turned on; when turned off, delete it. Background thread, no
 /// registry.
+#[cfg(windows)]
 fn follow_start_menu_setting(
     store: &gpui::Entity<settings::SettingsStore>,
     services: &Services,
@@ -1305,7 +1382,10 @@ fn fresh_tab(start: settings::StartLocation, last: Option<PathBuf>, home: PathBu
 
 /// The user profile folder (string handling only).
 fn home_folder() -> PathBuf {
-    std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("C:\\"), PathBuf::from)
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map_or_else(
+        || PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }),
+        PathBuf::from,
+    )
 }
 
 /// A request from another `arke.exe` (or the shell through it) to open something.
@@ -1448,7 +1528,7 @@ async fn next_turn() {
 }
 
 /// The Arke window used last, else the newest; `None` when no window is open.
-fn last_window(cx: &App) -> Option<gpui::WindowHandle<Workspace>> {
+pub(crate) fn last_window(cx: &App) -> Option<gpui::WindowHandle<Workspace>> {
     let windows: Vec<_> = cx
         .windows()
         .into_iter()
@@ -1541,6 +1621,7 @@ fn select_items(cx: &mut App, services: &Services, folder: &Path, items: &[PathB
 
 /// Keep the taskbar jump list in sync with pinned and recent folders. One background thread handles
 /// only the latest request, so quick folder changes don't queue.
+#[cfg(windows)]
 fn follow_jump_list(store: &gpui::Entity<settings::SettingsStore>, cx: &mut App) {
     type Lists = (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>);
     // The jump list lives in the user's profile; portable mode writes nothing there (#345).
@@ -1644,6 +1725,8 @@ fn apply_language(locale: &str, cx: &mut App) {
     }
     if *rust_i18n::locale() != *locale {
         rust_i18n::set_locale(locale);
+        #[cfg(target_os = "linux")]
+        platform::tray::language_changed();
         arke_core::format::language_changed();
         changed = true;
     }
@@ -1652,16 +1735,58 @@ fn apply_language(locale: &str, cx: &mut App) {
     }
 }
 
-/// In resident mode with "Keep running in background" off: quit when the last window closes.
+/// Windows residency follows the preference alone. Linux must also have a reachable tray icon.
 fn quit_with_last_window_unless_resident(cx: &mut App) {
-    cx.on_window_closed(|cx, _| {
-        let keep = settings::SettingsStore::global(cx)
-            .read(cx)
-            .settings
-            .keep_running;
-        if !keep && cx.windows().is_empty() {
-            log::info!("background residency off: last window closed, quitting");
-            update_quiet::quit(update_quiet::QuitReason::User, cx);
+    cx.on_window_closed(|cx, _| quit_if_unreachable(cx))
+        .detach();
+}
+
+fn quit_if_unreachable(cx: &mut App) {
+    if !cx.windows().is_empty() {
+        return;
+    }
+    let store = settings::SettingsStore::global(cx);
+    let settings = &store.read(cx).settings;
+    let keep = settings.keep_running;
+    #[cfg(target_os = "linux")]
+    let keep = keep && settings.tray_icon && platform::tray::hosted();
+    if !keep {
+        log::info!("no reachable background window or tray; quitting");
+        update_quiet::quit(update_quiet::QuitReason::User, cx);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn follow_linux_tray_host(
+    store: &gpui::Entity<settings::SettingsStore>,
+    windowless_start: bool,
+    cx: &mut App,
+) {
+    cx.observe(store, |store, cx| {
+        let store = store.read(cx);
+        if store.loaded && (!store.settings.keep_running || !store.settings.tray_icon) {
+            quit_if_unreachable(cx);
+        }
+    })
+    .detach();
+    let changes = platform::tray::host_changes();
+    cx.spawn(async move |cx| {
+        if windowless_start {
+            // Sign-in may start the panel and Arke together. Give the panel time to register,
+            // but never leave an inaccessible --background process behind, even if D-Bus hangs.
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            cx.update(quit_if_unreachable);
+        }
+        if let Some(changes) = changes {
+            while changes.recv_async().await.is_ok() {
+                if !platform::tray::hosted() && cx.update(|cx| cx.windows().is_empty()) {
+                    // A panel restart can replace both the watcher and host. Give the replacement
+                    // a short chance to take the icon; a deliberate last-window close still
+                    // consults the current host immediately.
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                }
+                cx.update(quit_if_unreachable);
+            }
         }
     })
     .detach();
@@ -1822,6 +1947,7 @@ fn run_thumb_host() -> bool {
 
 /// `arke.exe --video-host`: plays Quick Look's videos (see `video_host.rs`). No window, no
 /// residency or settings.
+#[cfg(windows)]
 fn run_video_host() -> bool {
     if std::env::args_os()
         .nth(1)
@@ -1849,6 +1975,7 @@ fn run_shell_host() -> bool {
 
 /// Start the "More options" menu process early (it reads the menu once) so the first right-click
 /// doesn't wait.
+#[cfg(windows)]
 fn prewarm_shell_host() {
     let _ = std::thread::Builder::new()
         .name("shell-host-prewarm".into())
@@ -1857,6 +1984,10 @@ fn prewarm_shell_host() {
             shell_host::prewarm();
         });
 }
+
+/// Lets the outcome of a hand-off go now, as `drop` would (which is a lint where none of the
+/// enum's variants holds anything with a `Drop`).
+fn let_go(_outcome: HandOff) {}
 
 enum HandOff {
     /// Resident process opened the window; this process can exit
@@ -1868,7 +1999,7 @@ enum HandOff {
     Standalone,
 }
 
-fn hand_off(request: &Request) -> HandOff {
+fn hand_off(request: &Request, become_resident: bool) -> HandOff {
     for _ in 0..2 {
         match instance::send(request, instance::CLIENT_TIMEOUT) {
             SendOutcome::Delivered => return HandOff::Done,
@@ -1877,7 +2008,7 @@ fn hand_off(request: &Request) -> HandOff {
                 return HandOff::Standalone;
             }
             SendOutcome::NoServer => {
-                if matches!(request, Request::Quit) {
+                if !become_resident || matches!(request, Request::Quit) {
                     return HandOff::Standalone;
                 }
                 if let Some(listener) = instance::listen() {
@@ -2109,13 +2240,24 @@ fn install_tray(cx: &mut App, services: &Services, store: &gpui::Entity<settings
         }
         if !platform::tray::set_visible(on) {
             log::warn!("cannot add notification area icon");
-        } else if on {
+        } else if cfg!(windows) && on {
             log::info!("notification area icon added");
         }
     };
     show(store.read(cx).settings.tray_icon);
+    #[cfg(target_os = "linux")]
+    let takeover = std::cell::Cell::new(store.read(cx).settings.open_folders_in_arke);
+    #[cfg(target_os = "linux")]
+    platform::tray::set_takeover(takeover.get());
     cx.observe(store, move |store, cx| {
         show(store.read(cx).settings.tray_icon);
+        #[cfg(target_os = "linux")]
+        {
+            let on = store.read(cx).settings.open_folders_in_arke;
+            if takeover.replace(on) != on {
+                platform::tray::set_takeover(on);
+            }
+        }
     })
     .detach();
     let services = services.clone();
@@ -2428,6 +2570,9 @@ fn open_workspace_window(
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(window_bounds),
+            // Linux: the window's id for the compositor's rules, its taskbar and its menu
+            // (Wayland's app_id, X11's window class).
+            app_id: Some("arke".into()),
             // The title bar is drawn by us (the frame's top bar); the system keeps only the border
             // and snap layouts.
             titlebar: Some(TitlebarOptions {
@@ -2448,6 +2593,7 @@ fn open_workspace_window(
             ..Default::default()
         },
         move |window, cx| {
+            #[cfg(windows)]
             if let Some(hwnd) = crate::shell::window_ref(window) {
                 platform::sys::label_app_window(hwnd);
             }
@@ -2471,7 +2617,10 @@ fn open_workspace_window(
         },
     );
     match opened {
-        Ok(handle) => Some(handle),
+        Ok(handle) => {
+            platform::first_window_open(cx);
+            Some(handle)
+        }
         Err(err) => {
             log::error!("cannot open window: {err:#}");
             None
@@ -2485,6 +2634,17 @@ mod arg_tests {
 
     fn parse(args: &[&str]) -> Args {
         parse_args_from(args.iter().map(std::ffi::OsString::from))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_can_use_a_resident_without_becoming_one() {
+        let plain = parse(&["/tmp/folder"]);
+        assert!(plain.resident && !plain.become_resident);
+        let resident = parse(&["--resident", "/tmp/folder"]);
+        assert!(resident.resident && resident.become_resident);
+        assert_eq!(resident.path.as_deref(), Some(Path::new("/tmp/folder")));
+        assert!(!parse(&["--resident", "--no-resident"]).resident);
     }
 
     /// A folder whose name has a lone surrogate (valid on NTFS, not valid Unicode) no longer

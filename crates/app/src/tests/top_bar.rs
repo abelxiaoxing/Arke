@@ -11,8 +11,12 @@ use gpui::{Bounds, Focusable as _, Modifiers, MouseButton, Pixels, Point, point,
 use super::*;
 use crate::theme;
 
-const DEEP: &str = r"C:\top1\projects\clients\acme\reports";
-const OTHER: &str = r"C:\other";
+const DEEP: &str = if cfg!(windows) {
+    r"C:\top1\projects\clients\acme\reports"
+} else {
+    "/top1/projects/clients/acme/reports"
+};
+const OTHER: &str = if cfg!(windows) { r"C:\other" } else { "/other" };
 
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..4 {
@@ -37,9 +41,17 @@ fn open_deep(
 }
 
 /// The folder of #528's report (`D:\Transfer\Programs\Word\Macros`), five levels deep.
-const ISSUE: &str = r"C:\Transfer\Programs\Word\Macros";
+const ISSUE: &str = if cfg!(windows) {
+    r"C:\Transfer\Programs\Word\Macros"
+} else {
+    "/Transfer/Programs/Word/Macros"
+};
 /// A shallow folder holding the same files as [`ISSUE`], so the pane row has the same to show.
-const SHALLOW: &str = r"C:\shallow";
+const SHALLOW: &str = if cfg!(windows) {
+    r"C:\shallow"
+} else {
+    "/shallow"
+};
 
 /// Like [`open_deep`], on [`ISSUE`], with [`SHALLOW`] and [`OTHER`] beside it.
 fn open_pair(
@@ -1448,10 +1460,14 @@ fn dragging_in_the_search_box_while_typing_selects_text(cx: &mut TestAppContext)
     cx.simulate_input("quarterly budget");
     settle(cx);
     let input = view.update(cx, |v, _| v.filter_input_for_test());
-    // From past the text's end back over it.
-    let search = bounds(cx, "filter-box");
-    let from = search.center();
-    let to = from - point(search.size.width * 0.4, px(0.));
+    // Drag backwards over the final word, using the glyph positions in the text input
+    // rather than the bounds of the surrounding box (which also holds buttons).
+    let (from, to) = input.read_with(cx, |i, _| {
+        (
+            i.point_at("quarterly budget".len()).expect("text drawn"),
+            i.point_at("quarterly ".len()).expect("text drawn"),
+        )
+    });
     cx.set_drag_threshold(size(px(4.), px(4.)));
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
@@ -1459,5 +1475,8 @@ fn dragging_in_the_search_box_while_typing_selects_text(cx: &mut TestAppContext)
     settle(cx);
     assert_eq!(cx.window_moves(), 0);
     assert!(searching(cx, &view));
-    assert!(!input.read_with(cx, |i, _| i.selection().is_empty()));
+    assert_eq!(
+        input.read_with(cx, |i, _| i.selected_text_for_test()),
+        "budget"
+    );
 }

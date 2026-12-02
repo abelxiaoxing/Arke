@@ -88,6 +88,25 @@ pub(crate) enum ShellError {
     /// Not available on this shell (default trait implementations).
     #[error("{}", t!("undo.unsupported"))]
     Unsupported,
+    /// Not available on this system yet (Linux: what is the Windows shell's own, until Arke has
+    /// its own).
+    #[error("{}", t!("error.not_supported"))]
+    #[cfg(target_os = "linux")]
+    NotOnThisSystem,
+    /// No application is set as the default for the file's type (Linux).
+    #[error("{}", t!("error.no_default_app"))]
+    #[cfg(target_os = "linux")]
+    NoDefaultApp,
+    /// The default application of a file, or a terminal, couldn't start (Linux); `error` says
+    /// why, in the desktop's words.
+    #[error("{}", t!("error.cant_open_with", app = .app, error = .error))]
+    #[cfg(target_os = "linux")]
+    OpenWith {
+        /// What was to start.
+        app: String,
+        /// Why it didn't.
+        error: String,
+    },
     /// A required environment variable (named) is not set.
     #[error("{0}")]
     MissingEnv(&'static str),
@@ -663,6 +682,17 @@ pub(crate) fn run_menu_verb(
     Ok(true)
 }
 
+/// When to read the extensions behind the context menu's More options row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShellMenuLoad {
+    /// Read the isolated Windows menu and its pinned sources on right press.
+    Prefetch,
+    /// In-process Windows extensions are read only when the submenu is opened.
+    OnDemand,
+    /// Read desktop actions when the menu opens; offer the row only if one applies.
+    WhenAvailable,
+}
+
 pub(crate) trait Shell: Send + Sync + 'static {
     /// Last access time and space on disk of an item. Reads attributes only: a cloud file that is
     /// not on this device is never downloaded. Background thread.
@@ -758,6 +788,11 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = progress;
         self.file_op_undoable(op, owner)
     }
+    /// Whether this shell verifies copies inside its transfer engine when verification is enabled.
+    fn verifies_copies(&self) -> bool {
+        false
+    }
+
     /// Runs a copy or move whose name conflicts Arke has settled with the user (`explorer/conflicts.rs`): every
     /// item lands where `op` says, nothing asks, and a target taken by anything the user didn't choose to replace
     /// is refused and reported (`FailReason::NameTaken`), never written over. Otherwise as `file_op_tracked`.
@@ -928,6 +963,14 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// Whether the clipboard has files, virtual ones included (format check only, clipboard not opened). UI thread safe.
     fn clipboard_has_files(&self) -> bool;
 
+    /// Whether all source paths and the destination belong to one known mount. UI thread;
+    /// a drag can ask on every pointer move, so this must not inspect the file system.
+    #[cfg(target_os = "linux")]
+    fn same_drag_mount(&self, sources: &[PathBuf], dest: &Path) -> bool;
+    /// Linux's current mount snapshot: local disk, network share, or neither (including an
+    /// unknown mount). Safe on the UI thread; never reads the files being considered for preview.
+    #[cfg(target_os = "linux")]
+    fn cached_media_local(&self, path: &Path) -> Option<bool>;
     /// Whether the path is on a local disk: internal, USB stick, SD card or RAM disk, but not a
     /// network or optical drive (thumbnails, folder sizes and cloud status are local only). Background thread.
     fn is_local_disk(&self, path: &Path) -> bool;
@@ -979,6 +1022,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// session closes it. Never waits (the process starts on a thread of its own), so the UI
     /// thread may call it. `max` is the largest frame worth making, in device pixels. `None`:
     /// videos can't be played here, and Quick Look shows the poster frame.
+    #[cfg(windows)]
     fn open_video(&self, path: &Path, max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
         let _ = (path, max);
         None
@@ -1008,10 +1052,14 @@ pub(crate) trait Shell: Send + Sync + 'static {
         background: bool,
         extended: bool,
     ) -> Result<ShellMenu, ShellError>;
-    /// Whether "More options" can be prefetched when the context menu opens. Only possible out of process;
-    /// otherwise it is read when the user opens it.
-    fn shell_menu_prefetch(&self) -> bool {
-        true
+    /// The programs that open `path`, for the menu's "open with" rows and its `OpenWith`
+    /// commands: `None` where the shell has none (the apps the user added are listed then);
+    /// Linux lists the desktop's applications for the file's type. UI thread (a right click).
+    fn open_with_apps(&self, _path: Option<&Path>) -> Option<Vec<crate::explorer::OpenWithApp>> {
+        None
+    }
+    fn shell_menu_load(&self) -> ShellMenuLoad {
+        ShellMenuLoad::Prefetch
     }
     /// Invokes entry `id` from [`Shell::shell_menu`]; the menu is released afterwards. `client_point` is where the
     /// right click happened (physical pixels in Arke's client area); some commands open windows there. Background thread.

@@ -102,16 +102,7 @@ fn only_folders_and_several_items_get_a_space_card(cx: &mut TestAppContext) {
 /// rounded the same way.
 #[test]
 fn size_on_disk_counts_whole_clusters() {
-    let on_disk = |size, stored| {
-        crate::properties::on_disk_of(
-            &file("a.txt", size),
-            crate::shell::FileDetails {
-                accessed: None,
-                size_on_disk: stored,
-            },
-            4096,
-        )
-    };
+    let on_disk = |size, stored| crate::properties::on_disk_of(&file("a.txt", size), stored, 4096);
     assert_eq!(on_disk(2402, Some(2402)), 4096);
     assert_eq!(on_disk(100_000, Some(5000)), 8192);
     assert_eq!(on_disk(8192, Some(8192)), 8192);
@@ -232,6 +223,7 @@ fn a_cloud_file_has_no_checksum_button(cx: &mut TestAppContext) {
 
 /// The internet mark is found on files that carry it, offered for removal and removed; files
 /// without it, and cloud files, show nothing.
+#[cfg(windows)]
 #[gpui::test]
 fn a_downloaded_file_can_be_unblocked(cx: &mut TestAppContext) {
     let fs = file_fs();
@@ -513,6 +505,7 @@ fn a_cloud_video_gets_no_frame(cx: &mut TestAppContext) {
 
 /// With "apply to items inside" on, an attribute reaches everything in a folder; without it only
 /// the folder is touched.
+#[cfg(windows)]
 #[gpui::test]
 fn attributes_can_reach_the_items_inside(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -673,6 +666,7 @@ fn wide_windows_use_two_columns_and_narrow_ones_one(cx: &mut TestAppContext) {
 }
 
 /// Without a space card (a file) the attributes sit under the times, so the columns stay level.
+#[cfg(windows)]
 #[gpui::test]
 fn the_attributes_sit_under_the_times_when_there_is_no_space_card(cx: &mut TestAppContext) {
     let fs = file_fs();

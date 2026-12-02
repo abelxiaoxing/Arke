@@ -669,7 +669,7 @@ impl Workspace {
             {
                 return;
             }
-            let (paths, _) = crate::explorer::hold_temp_drop(paths.paths().to_vec());
+            let (paths, _) = crate::explorer::hold_temp_drop(paths.paths());
             let items = paths.into_iter().map(|p| (p, false)).collect();
             this.add_to_shelf_from_drop(items, cx);
         }))

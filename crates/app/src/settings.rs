@@ -774,6 +774,9 @@ pub(crate) struct Settings {
     pub(crate) show_extensions: bool,
     /// Thumbnails for images in grid view; type icons when off.
     pub(crate) show_thumbnails: bool,
+    /// Use the desktop icon theme for file and folder icons instead of Arke's own.
+    #[cfg(target_os = "linux")]
+    pub(crate) desktop_icons: bool,
     /// Thumbnails on network locations too. Reads images from the server, off by default.
     pub(crate) network_thumbnails: bool,
     /// Default sort for new tabs; changes also apply to tabs that have not picked their own sort.
@@ -990,7 +993,7 @@ impl Default for Settings {
             search_network_auto: true,
             search_network_excluded: Vec::new(),
             search_skipped_drives: Vec::new(),
-            search_excluded: Vec::new(),
+            search_excluded: crate::platform::default_search_excluded(),
             search_skip_build_dirs: false,
             search_history: true,
             net_places: Vec::new(),
@@ -1018,6 +1021,8 @@ impl Default for Settings {
             start_location: StartLocation::default(),
             show_extensions: true,
             show_thumbnails: true,
+            #[cfg(target_os = "linux")]
+            desktop_icons: false,
             network_thumbnails: false,
             sort_by: SortBy::default(),
             sort_descending: false,
@@ -1040,7 +1045,7 @@ impl Default for Settings {
             external_copy: String::new(),
             double_click_up: false,
             folder_sizes: true,
-            hide_dotfiles: false,
+            hide_dotfiles: !cfg!(windows),
             show_protected: false,
             single_click: false,
             point_to_select: true,
@@ -1530,9 +1535,21 @@ fn save_change(path: &Path, settings: &Settings, change: u64, written: &parking_
     if change <= *written {
         return;
     }
-    match save(path, settings) {
-        Ok(()) => *written = change,
-        Err(err) => log::warn!("failed to write settings {}: {err}", path.display()),
+    let result = save(path, settings);
+    if result.is_ok() {
+        // Keep bookmark writes in revision order with the live settings. Saving a backup
+        // or a test fixture must not touch the desktop's bookmarks.
+        #[cfg(all(target_os = "linux", not(test)))]
+        if let Some(config) = crate::paths::roaming_root()
+            && let Err(error) = arke_platform::linux::bookmarks::write(&settings.pinned, &config)
+        {
+            log::debug!("bookmarks: {error}");
+        }
+        *written = change;
+    }
+    drop(written);
+    if let Err(err) = result {
+        log::warn!("failed to write settings {}: {err}", path.display());
     }
 }
 
@@ -1596,14 +1613,23 @@ fn load(path: &Path) -> Option<Settings> {
 /// used, as before, but the file is copied aside first ([`keep_unreadable`]), since the next change
 /// saves the defaults over it. This runs once per start, so a start makes at most one copy.
 fn read_at_start(path: &Path) -> (Settings, bool) {
-    if let Some(settings) = load(path) {
-        return (settings, false);
+    let loaded = load(path);
+    let first_run = loaded.is_none() && !path.exists();
+    if loaded.is_none() && !first_run {
+        keep_unreadable(path);
     }
-    if !path.exists() {
-        return (Settings::default(), true);
-    }
-    keep_unreadable(path);
-    (Settings::default(), false)
+    let settings = loaded.unwrap_or_default();
+    // Even a new or recovered profile must import the desktop's places before its first save.
+    #[cfg(all(target_os = "linux", not(test)))]
+    let settings = Settings {
+        pinned: arke_platform::linux::bookmarks::merge(
+            settings.pinned,
+            crate::paths::roaming_root().as_deref(),
+            crate::paths::local_root().as_deref(),
+        ),
+        ..settings
+    };
+    (settings, first_run)
 }
 
 /// Copies a settings file this version can't read (broken JSON, not an object, a field of a type
@@ -1702,7 +1728,8 @@ impl Settings {
     /// Version 0 to 1: the conversions every file got when files had no version (0.11.0 and
     /// earlier), unchanged, so such a file loads as before.
     fn migrate_to_1(&mut self, bytes: &[u8]) {
-        // Older versions also remembered WSL paths as network shares.
+        // Only Windows can interpret the UNC share prefixes in legacy profiles.
+        #[cfg(windows)]
         self.net_places
             .retain(|p| arke_core::net::server_of(p).is_some());
         self.migrate_session();

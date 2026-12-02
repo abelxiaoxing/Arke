@@ -124,18 +124,27 @@ pub(crate) struct Scan {
     pub(crate) conflicts: Vec<Conflict>,
     /// Some folder merges into a folder of the same name.
     pub(crate) merges: bool,
-    /// The names in each folder items land in (by [`compare_key`]), lowercased: what is there
-    /// and what the operation puts there under the items' own names.
+    /// The names in each folder items land in (by [`compare_key`]), compared by the target's
+    /// naming rules: both existing names and those the operation puts there.
     taken: HashMap<String, HashSet<String>>,
 }
 
-/// The names in `folder`, lowercased, with their entries; `None` when it can't be read.
+/// Windows ignores case in item names; on Linux `A` and `a` may be independent files.
+fn name_key(name: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(windows) {
+        name.to_lowercase().into()
+    } else {
+        name.into()
+    }
+}
+
+/// The names in `folder` with their entries; `None` when it can't be read.
 fn listing(fs: &dyn Fs, folder: &Path) -> Option<HashMap<String, Entry>> {
     let entries = fs.read_dir(folder).ok()?;
     let mut out = HashMap::new();
     for entry in entries {
         let entry = entry.ok()?;
-        out.insert(entry.name.to_lowercase(), entry);
+        out.insert(name_key(&entry.name).into_owned(), entry);
     }
     Some(out)
 }
@@ -185,7 +194,7 @@ impl Scanner<'_> {
         self.taken
             .entry(compare_key(folder))
             .or_default()
-            .insert(name.to_lowercase());
+            .insert(name_key(name).into_owned());
     }
 
     /// Where `incoming`, the item `source` with its path `rel` from the destination, goes in
@@ -212,6 +221,8 @@ impl Scanner<'_> {
                 });
             }
         }
+        let plain_files =
+            cfg!(windows) || (incoming.kind == EntryKind::File && existing.kind == EntryKind::File);
         let (incoming, existing) = (Side::of(incoming), Side::of(existing));
         let conflict = Conflict {
             source: source.to_path_buf(),
@@ -220,7 +231,10 @@ impl Scanner<'_> {
             existing,
             // Replacing is allowed only while the file there is the one listed, which takes
             // knowing when it was last written.
-            replaceable: !incoming.is_dir && !existing.is_dir && existing.modified.is_some(),
+            replaceable: plain_files
+                && !incoming.is_dir
+                && !existing.is_dir
+                && existing.modified.is_some(),
         };
         Some(self.ask(conflict, folder))
     }
@@ -247,7 +261,7 @@ impl Scanner<'_> {
             let child = source.join(&*entry.name);
             let child_rel = Path::new(rel).join(&*entry.name);
             let child_rel = child_rel.to_string_lossy();
-            match there.get(&entry.name.to_lowercase()) {
+            match there.get(name_key(&entry.name).as_ref()) {
                 None => {
                     self.take(target, &entry.name);
                     nodes.push(Node::Free {
@@ -311,8 +325,8 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
         }
         let entry = fs.stat(source).ok();
         let side = entry.as_ref().map_or(Side::UNKNOWN, Side::of);
-        let lower = name.to_lowercase();
-        if let Some(earlier) = given.get(&lower).copied() {
+        let key = name_key(&name);
+        if let Some(earlier) = given.get(key.as_ref()).copied() {
             // Another item of this operation takes the name first.
             let conflict = Conflict {
                 source: source.clone(),
@@ -324,8 +338,9 @@ pub(crate) fn scan(fs: &dyn Fs, op: &FileOp, cancel: &AtomicBool) -> Option<Scan
             nodes.push(scanner.ask(conflict, dest));
             continue;
         }
-        given.insert(lower.clone(), side);
-        match (there.get(&lower), &entry) {
+        let existing = there.get(key.as_ref());
+        given.insert(key.into_owned(), side);
+        match (existing, &entry) {
             (None, _) => {
                 scanner.take(dest, &name);
                 nodes.push(Node::Free {
@@ -448,9 +463,12 @@ impl<'a> Settling<'a> {
                     Choice::Skip => return None,
                     Choice::KeepBoth => {
                         let names = self.taken.entry(compare_key(folder)).or_default();
-                        let free =
-                            crate::remote_shell::free_name(&name, conflict.incoming.is_dir, names);
-                        names.insert(free.to_lowercase());
+                        let free = arke_core::path::unique_item_name(
+                            &name,
+                            conflict.incoming.is_dir,
+                            |n| names.contains(name_key(n).as_ref()),
+                        );
+                        names.insert(name_key(&free).into_owned());
                         self.items
                             .push(placed(source, folder, Landing::Renamed(free)));
                     }
@@ -580,8 +598,11 @@ mod tests {
         }
     }
 
-    fn rels(scan: &Scan) -> Vec<&str> {
-        scan.conflicts.iter().map(|c| &*c.rel).collect()
+    fn rels(scan: &Scan) -> Vec<&Path> {
+        scan.conflicts
+            .iter()
+            .map(|c| Path::new(c.rel.as_ref()))
+            .collect()
     }
 
     /// Two folders: `src` with a file, a file in conflict, a folder that merges (with a file in
@@ -590,7 +611,7 @@ mod tests {
     fn tree() -> Arc<FakeFs> {
         let fs = FakeFs::new();
         fs.insert_dir(
-            r"C:\src",
+            "C:/src",
             vec![
                 file("free.txt", 1, 10),
                 file("a.txt", 5, 20),
@@ -599,21 +620,21 @@ mod tests {
             ],
         );
         fs.insert_dir(
-            r"C:\src\Docs",
+            "C:/src/Docs",
             vec![dir("sub"), file("new.txt", 1, 10), file("pics", 1, 10)],
         );
-        fs.insert_dir(r"C:\src\Docs\sub", vec![file("deep.txt", 9, 30)]);
+        fs.insert_dir("C:/src/Docs/sub", vec![file("deep.txt", 9, 30)]);
         fs.insert_dir(
-            r"C:\dst",
+            "C:/dst",
             vec![
-                file("A.TXT", 4, 10),
-                dir("docs"),
+                file("a.txt", 4, 10),
+                dir("Docs"),
                 dir("Report"),
                 file("a (2).txt", 1, 1),
             ],
         );
-        fs.insert_dir(r"C:\dst\docs", vec![dir("Sub"), dir("pics")]);
-        fs.insert_dir(r"C:\dst\docs\Sub", vec![file("deep.txt", 9, 10)]);
+        fs.insert_dir("C:/dst/Docs", vec![dir("sub"), dir("pics")]);
+        fs.insert_dir("C:/dst/Docs/sub", vec![file("deep.txt", 9, 10)]);
         fs
     }
 
@@ -625,18 +646,18 @@ mod tests {
         let fs = tree();
         let op = copy(
             &[
-                r"C:\src\free.txt",
-                r"C:\src\a.txt",
-                r"C:\src\Docs",
-                r"C:\src\Report",
+                "C:/src/free.txt",
+                "C:/src/a.txt",
+                "C:/src/Docs",
+                "C:/src/Report",
             ],
-            r"C:\dst",
+            "C:/dst",
         );
         let scan = scanned(&fs, &op);
         assert!(scan.merges);
         assert_eq!(
             rels(&scan),
-            ["a.txt", r"Docs\pics", r"Docs\sub\deep.txt", "Report"]
+            ["a.txt", "Docs/pics", "Docs/sub/deep.txt", "Report"].map(Path::new)
         );
         let replaceable: Vec<bool> = scan.conflicts.iter().map(|c| c.replaceable).collect();
         assert_eq!(replaceable, [true, false, true, false]);
@@ -656,12 +677,12 @@ mod tests {
         let fs = tree();
         let op = copy(
             &[
-                r"C:\src\free.txt",
-                r"C:\src\a.txt",
-                r"C:\src\Docs",
-                r"C:\src\Report",
+                "C:/src/free.txt",
+                "C:/src/a.txt",
+                "C:/src/Docs",
+                "C:/src/Report",
             ],
-            r"C:\dst",
+            "C:/dst",
         );
         let scan = scanned(&fs, &op);
         let settled = settle(
@@ -677,22 +698,22 @@ mod tests {
         assert_eq!(
             settled.items,
             [
-                placed(r"C:\src\free.txt", r"C:\dst", Landing::Free),
+                placed("C:/src/free.txt", "C:/dst", Landing::Free),
                 // "a (2).txt" is taken there already.
                 placed(
-                    r"C:\src\a.txt",
-                    r"C:\dst",
+                    "C:/src/a.txt",
+                    "C:/dst",
                     Landing::Renamed("a (3).txt".into())
                 ),
-                placed(r"C:\src\Docs\new.txt", r"C:\dst\docs", Landing::Free),
+                placed("C:/src/Docs/new.txt", "C:/dst/Docs", Landing::Free),
                 placed(
-                    r"C:\src\Docs\pics",
-                    r"C:\dst\docs",
+                    "C:/src/Docs/pics",
+                    "C:/dst/Docs",
                     Landing::Renamed("pics (2)".into())
                 ),
                 placed(
-                    r"C:\src\Docs\sub\deep.txt",
-                    r"C:\dst\docs\Sub",
+                    "C:/src/Docs/sub/deep.txt",
+                    "C:/dst/Docs/sub",
                     Landing::Replaces
                 ),
             ]
@@ -700,7 +721,7 @@ mod tests {
         assert_eq!(
             settled.replaced,
             [Seen {
-                path: PathBuf::from(r"C:\dst\docs\Sub\deep.txt"),
+                path: PathBuf::from("C:/dst/Docs/sub/deep.txt"),
                 size: 9,
                 modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(10)),
             }]
@@ -708,8 +729,8 @@ mod tests {
         assert_eq!(
             settled.op,
             copy(
-                &[r"C:\src\free.txt", r"C:\src\a.txt", r"C:\src\Docs"],
-                r"C:\dst"
+                &["C:/src/free.txt", "C:/src/a.txt", "C:/src/Docs"],
+                "C:/dst"
             ),
             "the skipped item is left out"
         );
@@ -721,19 +742,19 @@ mod tests {
     #[test]
     fn replace_is_never_made_where_it_isnt_offered() {
         let fs = tree();
-        let op = copy(&[r"C:\src\Report"], r"C:\dst");
+        let op = copy(&["C:/src/Report"], "C:/dst");
         let scan = scanned(&fs, &op);
         let settled = settle(&scan, &[Choice::Replace]).unwrap();
         assert_eq!(
             settled.items,
             [placed(
-                r"C:\src\Report",
-                r"C:\dst",
+                "C:/src/Report",
+                "C:/dst",
                 Landing::Renamed("Report (2)".into())
             )]
         );
         assert!(settled.replaced.is_empty());
-        let op = copy(&[r"C:\src\a.txt"], r"C:\dst");
+        let op = copy(&["C:/src/a.txt"], "C:/dst");
         let unanswered = settle(&scanned(&fs, &op), &[]).unwrap();
         assert_eq!(
             unanswered.items[0].landing,
@@ -746,19 +767,22 @@ mod tests {
     #[test]
     fn a_merging_move_lists_the_folders_it_empties() {
         let fs = tree();
-        let op = moving(&[r"C:\src\Docs"], r"C:\dst");
+        let op = moving(&["C:/src/Docs"], "C:/dst");
         let scan = scanned(&fs, &op);
-        assert_eq!(rels(&scan), [r"Docs\pics", r"Docs\sub\deep.txt"]);
+        assert_eq!(
+            rels(&scan),
+            ["Docs/pics", "Docs/sub/deep.txt"].map(Path::new)
+        );
         let settled = settle(&scan, &[Choice::Skip, Choice::Replace]).unwrap();
         assert_eq!(
             settled.emptied,
             [
-                PathBuf::from(r"C:\src\Docs\sub"),
-                PathBuf::from(r"C:\src\Docs")
+                PathBuf::from("C:/src/Docs/sub"),
+                PathBuf::from("C:/src/Docs")
             ]
         );
         assert!(settled.is_move());
-        let op = moving(&[r"C:\src\a.txt"], r"C:\dst");
+        let op = moving(&["C:/src/a.txt"], "C:/dst");
         assert_eq!(settle(&scanned(&fs, &op), &[Choice::Skip]), None);
     }
 
@@ -767,22 +791,22 @@ mod tests {
     #[test]
     fn own_folder_and_same_names_within_the_operation() {
         let fs = tree();
-        let own = copy(&[r"C:\DST\A.TXT"], r"C:\dst");
+        let own = copy(&["C:/dst/a.txt"], "C:/dst");
         let scan = scanned(&fs, &own);
         assert!(scan.conflicts.is_empty());
         assert_eq!(
             settle(&scan, &[]).unwrap().items,
-            [placed(r"C:\DST\A.TXT", r"C:\dst", Landing::Duplicate)]
+            [placed("C:/dst/a.txt", "C:/dst", Landing::Duplicate)]
         );
-        let back = moving(&[r"C:\dst\A.TXT"], r"C:\DST");
+        let back = moving(&["C:/dst/a.txt"], "C:/dst");
         let scan = scanned(&fs, &back);
         assert!(scan.conflicts.is_empty());
         assert_eq!(settle(&scan, &[]), None);
 
-        fs.insert_dir(r"C:\other", vec![file("free.txt", 2, 10)]);
-        let twice = copy(&[r"C:\src\free.txt", r"C:\other\free.txt"], r"C:\dst");
+        fs.insert_dir("C:/other", vec![file("free.txt", 2, 10)]);
+        let twice = copy(&["C:/src/free.txt", "C:/other/free.txt"], "C:/dst");
         let scan = scanned(&fs, &twice);
-        assert_eq!(rels(&scan), ["free.txt"]);
+        assert_eq!(rels(&scan), [Path::new("free.txt")]);
         assert!(!scan.conflicts[0].replaceable);
         let settled = settle(&scan, &[Choice::KeepBoth]).unwrap();
         assert_eq!(
@@ -791,22 +815,50 @@ mod tests {
         );
     }
 
+    #[test]
+    fn case_distinct_names_and_numbered_copies_follow_the_filesystem() {
+        let fs = FakeFs::new();
+        fs.insert_dir("src", vec![file("A.txt", 2, 10)]);
+        fs.insert_dir("dst", vec![file("a.txt", 1, 1), file("a (2).txt", 1, 1)]);
+        let op = copy(&["src/A.txt"], "dst");
+        let scan = scanned(&fs, &op);
+        let settled = settle(&scan, &[Choice::KeepBoth]).unwrap();
+        if cfg!(windows) {
+            assert_eq!(rels(&scan), [Path::new("A.txt")]);
+            assert_eq!(
+                settled.items[0].landing,
+                Landing::Renamed("A (3).txt".into())
+            );
+        } else {
+            assert!(scan.conflicts.is_empty());
+            assert_eq!(settled.items[0].landing, Landing::Free);
+            fs.add_file(Path::new("dst"), "A.txt", 1);
+            let scan = scanned(&fs, &op);
+            assert_eq!(rels(&scan), [Path::new("A.txt")]);
+            let settled = settle(&scan, &[Choice::KeepBoth]).unwrap();
+            assert_eq!(
+                settled.items[0].landing,
+                Landing::Renamed("A (2).txt".into())
+            );
+        }
+    }
+
     /// Thousands of conflicts are found and settled, each to a name of its own.
     #[test]
     fn thousands_of_conflicts_get_names_of_their_own() {
         let fs = FakeFs::new();
         let names: Vec<String> = (0..3000).map(|i| format!("f{i}.txt")).collect();
         fs.insert_dir(
-            r"C:\big",
+            "C:/big",
             names.iter().map(|n| file(n, 1, 10)).collect::<Vec<_>>(),
         );
         fs.insert_dir(
-            r"C:\to",
+            "C:/to",
             names.iter().map(|n| file(n, 1, 10)).collect::<Vec<_>>(),
         );
-        let sources: Vec<String> = names.iter().map(|n| format!(r"C:\big\{n}")).collect();
+        let sources: Vec<String> = names.iter().map(|n| format!("C:/big/{n}")).collect();
         let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
-        let scan = scanned(&fs, &copy(&sources, r"C:\to"));
+        let scan = scanned(&fs, &copy(&sources, "C:/to"));
         assert_eq!(scan.conflicts.len(), 3000);
         let settled = settle(&scan, &[Choice::KeepBoth; 3000]).unwrap();
         let unique: HashSet<String> = settled
@@ -821,7 +873,7 @@ mod tests {
     #[test]
     fn a_cancelled_scan_stops() {
         let fs = tree();
-        let op = copy(&[r"C:\src\Docs"], r"C:\dst");
+        let op = copy(&["C:/src/Docs"], "C:/dst");
         assert!(scan(&*fs, &op, &AtomicBool::new(true)).is_none());
     }
 }

@@ -238,6 +238,9 @@ impl Fs for RealFs {
         if let Some(listed) = crate::winfs::read_dir(path) {
             return listed;
         }
+        // A path made of names has the bytes they keep ([`crate::name`]): the file system's own
+        // name of it again.
+        let path = &*crate::name::decode_path(path);
         // On Windows std::fs::read_dir uses FindFirstFileExW and DirEntry::metadata() reuses
         // the find data, so there is no extra syscall.
         let rd = std::fs::read_dir(path)?;
@@ -249,15 +252,17 @@ impl Fs for RealFs {
 
     fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
         debug_assert_not_ui_thread("read_link", path);
-        crate::link::link_target(path)
+        Ok(crate::name::encode_path(&crate::link::link_target(
+            &crate::name::decode_path(path),
+        )?))
     }
 
     fn stat(&self, path: &Path) -> io::Result<Entry> {
         debug_assert_not_ui_thread("stat", path);
+        let path = &*crate::name::decode_path(path);
         let meta = std::fs::symlink_metadata(path)?;
-        let name = path
-            .file_name()
-            .map_or_default(|n| n.to_string_lossy().into_owned());
+        // The entry's name is its own, kept for paths made of it again.
+        let name = crate::name::encode_name(path);
         Ok(Entry::from_metadata(&name, &meta))
     }
 
@@ -272,6 +277,7 @@ impl Fs for RealFs {
     fn read(&self, path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
         use std::io::Read as _;
         debug_assert_not_ui_thread("read", path);
+        let path = &*crate::name::decode_path(path);
         let file = std::fs::File::open(path)?;
         if file.metadata()?.len() > max_len {
             return Err(io::Error::other(t!("io.too_large").into_owned()));
@@ -284,6 +290,7 @@ impl Fs for RealFs {
     fn read_head(&self, path: &Path, len: u64) -> io::Result<Vec<u8>> {
         use std::io::Read as _;
         debug_assert_not_ui_thread("read_head", path);
+        let path = &*crate::name::decode_path(path);
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
             .take(len)
@@ -293,11 +300,13 @@ impl Fs for RealFs {
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn ReadSeek>> {
         debug_assert_not_ui_thread("open", path);
+        let path = &*crate::name::decode_path(path);
         Ok(Box::new(io::BufReader::new(std::fs::File::open(path)?)))
     }
 
     fn open_sequential(&self, path: &Path) -> io::Result<Box<dyn ReadSeek>> {
         debug_assert_not_ui_thread("open_sequential", path);
+        let path = &*crate::name::decode_path(path);
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt as _;
@@ -317,7 +326,11 @@ impl Fs for RealFs {
 
     fn watch(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>> {
         debug_assert_not_ui_thread("watch", path);
-        watch_with(path, notify::RecursiveMode::NonRecursive, on_event)
+        watch_with(
+            &crate::name::decode_path(path),
+            notify::RecursiveMode::NonRecursive,
+            on_event,
+        )
     }
 
     #[cfg(windows)]
@@ -328,7 +341,11 @@ impl Fs for RealFs {
 
     fn watch_tree(&self, path: &Path, on_event: WatchCallback) -> io::Result<Box<dyn Send>> {
         debug_assert_not_ui_thread("watch_tree", path);
-        watch_with(path, notify::RecursiveMode::Recursive, on_event)
+        watch_with(
+            &crate::name::decode_path(path),
+            notify::RecursiveMode::Recursive,
+            on_event,
+        )
     }
 
     /// Asks for the extended change records (`ReadDirectoryChangesExW`) where the file system has
@@ -336,6 +353,7 @@ impl Fs for RealFs {
     #[cfg(windows)]
     fn watch_changes(&self, path: &Path, on_change: ChangeCallback) -> io::Result<Box<dyn Send>> {
         debug_assert_not_ui_thread("watch_changes", path);
+        let path = &*crate::name::decode_path(path);
         let on_change: Arc<ChangeCallback> = Arc::new(on_change);
         let target = path.to_path_buf();
         let events = Arc::clone(&on_change);
@@ -373,7 +391,14 @@ fn watch_with(
 fn forward(on_event: &WatchCallback, res: notify::Result<notify::Event>) {
     match res {
         Ok(event) if event.need_rescan() => on_event(WatchEvent::Rescan),
-        Ok(event) => on_event(WatchEvent::Changed(event.paths)),
+        // The file system's own paths, as Arke keeps them ([`crate::name`]).
+        Ok(event) => on_event(WatchEvent::Changed(
+            event
+                .paths
+                .iter()
+                .map(|path| crate::name::encode_path(path))
+                .collect(),
+        )),
         Err(_) => on_event(WatchEvent::Rescan),
     }
 }
@@ -443,7 +468,11 @@ fn arm_watcher(
 }
 
 #[cfg(not(windows))]
-struct DirWatch(#[expect(dead_code)] notify::RecommendedWatcher);
+struct DirWatch(
+    // Held so the watch stays on until the guard is dropped; nothing reads it.
+    #[expect(dead_code, reason = "held to keep the watch on; nothing reads it")]
+    notify::RecommendedWatcher,
+);
 
 #[cfg(not(windows))]
 impl crate::watches::Armed for DirWatch {
@@ -568,5 +597,100 @@ mod replace_tests {
         assert!(!tmp.exists());
         replace_file(&path, &tmp, b"bytes too").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"bytes too");
+    }
+}
+
+/// What a listing makes of names that are no UTF-8 ([`crate::name`]): the names lead back to
+/// exactly the files they came from, and to no other.
+#[cfg(all(test, unix))]
+mod name_tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStringExt as _;
+
+    fn raw(bytes: &[u8]) -> OsString {
+        OsString::from_vec(bytes.to_vec())
+    }
+
+    /// A folder with files whose names are tricky on a Unix file system: the same name in
+    /// another case, a backslash in a name, and two names that are no UTF-8 and read the same.
+    fn folder() -> (tempfile::TempDir, Vec<(OsString, &'static [u8])>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let files: Vec<(OsString, &'static [u8])> = vec![
+            (OsString::from("Report.txt"), b"upper"),
+            (OsString::from("report.txt"), b"lower"),
+            (OsString::from(r"a\b.txt"), b"backslash"),
+            (
+                raw(&[0xFF, 0xFE, b'-', b'r', b'a', b'w', b'.', b't', b'x', b't']),
+                b"one",
+            ),
+            (
+                raw(&[0xFE, 0xFF, b'-', b'r', b'a', b'w', b'.', b't', b'x', b't']),
+                b"two",
+            ),
+            (raw(&[0xE6, 0x8A, b'.', b'c', b'u', b't']), b"cut"),
+        ];
+        for (name, content) in &files {
+            std::fs::write(tmp.path().join(name), content).unwrap();
+        }
+        (tmp, files)
+    }
+
+    #[test]
+    fn listed_names_lead_back_to_their_own_files() {
+        let (tmp, files) = folder();
+        let dir = tmp.path();
+        let listed: Vec<Entry> = RealFs.read_dir(dir).unwrap().map(Result::unwrap).collect();
+        assert_eq!(listed.len(), files.len());
+        // Every file is listed once, and no two are listed under one name.
+        let names: HashSet<&str> = listed.iter().map(|entry| &*entry.name).collect();
+        assert_eq!(names.len(), files.len(), "{names:?}");
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| crate::name::display(name) == "\u{FFFD}\u{FFFD}-raw.txt")
+                .count(),
+            2,
+            "the two that read the same"
+        );
+        for entry in &listed {
+            // The path made of the listed name is the file itself: through the file system
+            // layer it gives its content, and its name decodes to the name on disk.
+            let path = dir.join(&*entry.name);
+            let content = RealFs.read(&path, 1024).unwrap();
+            let decoded = crate::name::decode(&entry.name);
+            let decoded: &OsStr = decoded.as_ref();
+            // The file on disk whose name is this one, and what it holds.
+            let expected: &[u8] = files
+                .iter()
+                .find(|(name, _)| name.as_os_str() == decoded)
+                .map(|(_, content)| *content)
+                .unwrap();
+            assert_eq!(content, expected, "{}", crate::name::display(&entry.name));
+            // And the entry's own file is found again by a path made the other way.
+            let statted = RealFs.stat(&path).unwrap();
+            assert_eq!(statted.name, entry.name);
+            assert_eq!(statted.size as usize, expected.len());
+        }
+    }
+
+    #[test]
+    fn names_that_differ_in_case_stay_apart() {
+        let (tmp, files) = folder();
+        let dir = tmp.path();
+        let (upper, lower) = (
+            RealFs.read(&dir.join("Report.txt"), 99),
+            RealFs.read(&dir.join("report.txt"), 99),
+        );
+        assert_eq!(upper.unwrap(), b"upper");
+        assert_eq!(lower.unwrap(), b"lower");
+        let _ = files;
+        // A path the system gave, as it is: not UTF-8, and nothing is made of it.
+        let given = PathBuf::from(raw(&[b'/', 0xFF]));
+        assert!(matches!(
+            crate::name::decode_path(&given),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 }

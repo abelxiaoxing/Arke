@@ -1,0 +1,14 @@
+Package: arke
+Version: @@VERSION@@
+Section: utils
+Priority: optional
+Maintainer: Koimsurai <koimsurai@users.noreply.github.com>
+Architecture: amd64
+Depends: libxkbcommon0, libxkbcommon-x11-0, libxcb-xkb1, libxcb1, libxau6, libxdmcp6, libbsd0, libmd0, libvulkan1, plocate
+Recommends: xdg-desktop-portal, fonts-noto-cjk | fonts-noto-cjk-extra
+Suggests: mesa-vulkan-drivers, fcitx5, ffmpeg
+Installed-Size: @@SIZE@@
+Homepage: https://github.com/Koimsurai/Arke
+Description: A fast file explorer
+ Arke is a keyboard-first file manager with tabs, a tree sidebar and a path bar that
+ searches as you type. One binary speaks both Wayland and X11.

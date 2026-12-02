@@ -343,8 +343,8 @@ fn release_version(state: &UpdateState) -> String {
     }
 }
 
-/// Opens a URL in the default browser on a background thread. Tests record it instead
-/// ([`opened_urls_for_test`]).
+/// Opens a URL in the default browser on a background thread
+/// ([`crate::platform::open_url`]). Tests record it instead ([`opened_urls_for_test`]).
 pub(crate) fn open_url(url: &str, cx: &mut App) {
     if url.is_empty() {
         return;
@@ -354,12 +354,7 @@ pub(crate) fn open_url(url: &str, cx: &mut App) {
     #[cfg(not(test))]
     {
         let _ = cx;
-        let url = url.to_string();
-        crate::explorer::spawn_thread("open-url", move || {
-            let _ = std::process::Command::new("rundll32.exe")
-                .args(["url.dll,FileProtocolHandler", &url])
-                .spawn();
-        });
+        crate::platform::open_url(url);
     }
 }
 

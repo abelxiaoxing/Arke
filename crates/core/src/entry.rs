@@ -20,6 +20,9 @@ pub struct Entry {
     pub created: Option<SystemTime>,
     /// Windows `FILE_ATTRIBUTE_*` bits; 0 on other platforms.
     pub attributes: u32,
+    /// The permission and special bits from lstat, absent for sources without POSIX metadata.
+    #[cfg(target_os = "linux")]
+    pub unix_mode: Option<u16>,
     /// Windows' sort key for the name, made when first needed ([`Self::collation`]). Whatever
     /// builds an entry under another name starts this afresh.
     pub(crate) collation: OnceLock<Arc<[u8]>>,
@@ -53,6 +56,8 @@ static HIDDEN_RULES: AtomicU32 = AtomicU32::new(0);
 
 /// Changes the hiding rules. Returns whether they changed (open folders need a relist).
 pub fn set_hidden_rules(dot_hidden: bool, show_protected: bool) -> bool {
+    // On Unix the dot-prefix rule is the definition of hidden, not a setting.
+    let dot_hidden = dot_hidden | cfg!(not(windows));
     let changed = (DOT_HIDDEN.swap(dot_hidden, Ordering::Relaxed) != dot_hidden)
         | (SHOW_PROTECTED.swap(show_protected, Ordering::Relaxed) != show_protected);
     if changed {
@@ -147,6 +152,8 @@ impl Entry {
             modified,
             created: None,
             attributes,
+            #[cfg(target_os = "linux")]
+            unix_mode: None,
             collation: OnceLock::new(),
             shown: None,
         }
@@ -187,6 +194,8 @@ impl Entry {
     pub fn renamed(&self, name: &str) -> Self {
         Self {
             created: self.created,
+            #[cfg(target_os = "linux")]
+            unix_mode: self.unix_mode,
             ..Self::new(name, self.kind, self.size, self.modified, self.attributes)
         }
     }
@@ -201,10 +210,15 @@ impl Entry {
     /// Builds from a `std::fs::DirEntry`. On Windows `DirEntry::metadata()` reuses the
     /// FindNextFileW data, so there is no extra syscall.
     pub fn from_dir_entry(entry: &std::fs::DirEntry) -> Option<Self> {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
+        let name = crate::name::encode(&entry.file_name());
         let meta = entry.metadata().ok()?;
-        Some(Self::from_metadata(&name, &meta))
+        let mut built = Self::from_metadata(&name, &meta);
+        if cfg!(not(windows)) && name.starts_with('.') {
+            // Unix has no hidden attribute: a name that starts with a dot is what a hidden item is
+            // (Nautilus, Dolphin and every other file manager hide those), so it gets the bit.
+            built.attributes |= FILE_ATTRIBUTE_HIDDEN;
+        }
+        Some(built)
     }
 
     /// Builds from metadata read without following links (`symlink_metadata`).
@@ -225,8 +239,12 @@ impl Entry {
         } else {
             0
         };
-        Self::new(name, kind, size, meta.modified().ok(), attributes)
-            .with_created(meta.created().ok())
+        Self {
+            #[cfg(target_os = "linux")]
+            unix_mode: Some((std::os::unix::fs::MetadataExt::mode(meta) & 0o7777) as u16),
+            created: meta.created().ok(),
+            ..Self::new(name, kind, size, meta.modified().ok(), attributes)
+        }
     }
 
     /// Folder, or a link to a folder: something to navigate into.
@@ -321,6 +339,16 @@ impl Entry {
         attribute_letters(self.attributes)
     }
 
+    /// The native attributes column: permissions on Linux, attribute letters on Windows.
+    pub fn attributes_text(&self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        {
+            self.unix_mode.map_or("", permission_text)
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.attribute_letters()
+    }
+
     /// Whether this is a symlink or junction.
     pub const fn is_link(&self) -> bool {
         matches!(self.kind, EntryKind::Link { .. })
@@ -338,6 +366,41 @@ impl Entry {
             Some(ix) => &name[ix + 1..],
         }
     }
+}
+
+/// Symbolic and octal permissions, including all three special bits. A fixed table lets rows
+/// borrow the text without allocating, formatting, or inspecting the file while drawing.
+#[cfg(target_os = "linux")]
+fn permission_text(mode: u16) -> &'static str {
+    static MODES: [[u8; 16]; 4096] = {
+        let mut modes = [*b"--------- (0000)"; 4096];
+        let mut mode = 0;
+        while mode < modes.len() {
+            let text = &mut modes[mode];
+            let mut group = 0;
+            while group < 3 {
+                let bits = (mode >> (6 - group * 3)) & 7;
+                let special = mode & (0o4000 >> group) != 0;
+                text[group * 3] = if bits & 4 != 0 { b'r' } else { b'-' };
+                text[group * 3 + 1] = if bits & 2 != 0 { b'w' } else { b'-' };
+                text[group * 3 + 2] = match (special, bits & 1 != 0, group == 2) {
+                    (false, false, _) => b'-',
+                    (false, true, _) => b'x',
+                    (true, false, false) => b'S',
+                    (true, true, false) => b's',
+                    (true, false, true) => b'T',
+                    (true, true, true) => b't',
+                };
+                text[12 + group] = b'0' + bits as u8;
+                group += 1;
+            }
+            text[11] = b'0' + (mode >> 9) as u8;
+            mode += 1;
+        }
+        modes
+    };
+    // SAFETY: the table above consists entirely of ASCII literals and octal digits.
+    unsafe { std::str::from_utf8_unchecked(&MODES[usize::from(mode & 0o7777)]) }
 }
 
 /// Read-only attribute bit.

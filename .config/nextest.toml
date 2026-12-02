@@ -35,3 +35,177 @@ retries = 3
 [[profile.default.overrides]]
 filter = 'test(purge_bin_empties_a_very_deep_folder_on_a_small_stack)'
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# ─── Linux ──────────────────────────────────────────────────────────────────────────────────────
+# Windows uses the unfiltered default and ci profiles. List Windows-only fixtures by name
+# here so new tests run on Linux unless they demonstrably require Windows.
+[profile.linux]
+fail-fast = false
+default-filter = """
+not (
+package(arke-core) & (
+    test(=archive::tests::formats::a_zstd_entry_with_a_bad_crc_fails) | test(=archive::tests::formats::every_zip_method_extracts) | test(=archive::tests::formats::protected_archives_take_their_password) | \
+    test(=index::tests::skipped_folders_are_counted_from_the_listing) | test(=index_service::tests::skipped_build_folders_count_from_the_listing_and_follow_changes) | \
+    test(=collate::tests::names_without_a_key_go_last) | test(=dirsize::tests::a_panicking_walker_leaves_a_partial_count) | test(=dirsize::tests::hidden_profiles_are_walked_from_the_file_table) | \
+    test(=dirsize::tests::real_fs_walk_matches_listing) | test(=dirsize::tests::space_splits_by_category_and_by_folder) | test(=dirsize::tests::sums_nested_files_and_skips_links) | \
+    test(=dirsize::tests::tree_walk_reports_subfolders_on_the_way) | test(=dirsize::tests::usage_counts_files_folders_and_space_on_disk) | test(=dirsize::tests::usage_from_the_file_table_matches_a_walk) | \
+    test(=dirsize::tests::usage_of_many_matches_walking_each_root) | test(=dirsize::tests::usage_of_many_reports_progress) | test(=folder_handler::tests::a_foreign_change_after_apply_becomes_the_new_original) | \
+    test(=folder_handler::tests::a_moved_exe_is_repaired_at_the_next_apply) | test(=folder_handler::tests::an_older_arke_saved_as_the_previous_value_is_not_put_back) | test(=folder_handler::tests::a_partial_state_is_completed_and_still_restores) | \
+    test(=folder_handler::tests::applying_twice_writes_nothing_the_second_time) | test(=folder_handler::tests::a_registration_through_a_junction_is_this_exe) | test(=folder_handler::tests::a_release_exe_is_undone_completely) | \
+    test(=folder_handler::tests::com_mode_delegates_to_arkes_class_and_restores_cleanly) | test(=folder_handler::tests::describes_the_com_class) | test(=folder_handler::tests::describes_who_handles_each_command) | \
+    test(=folder_handler::tests::keys_left_empty_are_removed_even_without_a_record_of_creating_them) | test(=folder_handler::tests::patterns_recognise_only_arke_commands) | test(=folder_handler::tests::restore_after_a_clean_apply_leaves_no_trace) | \
+    test(=folder_handler::tests::restore_puts_back_what_another_file_manager_had_set) | test(=folder_handler::tests::restore_without_a_backup_removes_only_arkes_own_values) | test(=folder_handler::tests::something_changed_by_another_program_is_not_clobbered_on_restore) | \
+    test(=folder_handler::tests::the_com_class_is_registered_before_the_folder_verbs) | test(=folder_handler::tests::win_e_is_left_to_file_explorer_unless_asked_for) | test(=folder_handler::tests::win_e_keys_arke_created_are_removed_when_it_is_turned_off) | \
+    test(=index_service::tests::a_case_only_rename_is_found_under_its_new_name) | test(=index_service::tests::a_first_build_is_searchable_before_it_ends) | test(=index_service::tests::a_folder_replaced_at_the_same_path_leaves_nothing_behind) | \
+    test(=index_service::tests::a_fresh_cache_is_used_without_rescanning) | test(=index_service::tests::an_index_saved_in_the_previous_format_is_rebuilt) | test(=index_service::tests::an_offline_share_keeps_its_index) | \
+    test(=index_service::tests::a_rebuild_asked_for_during_one_follows_it) | test(=index_service::tests::builds_in_background_then_follows_changes) | test(=index_service::tests::cancelled_searches_return_nothing) | \
+    test(=index_service::tests::checkpoints_are_spaced_out_under_steady_churn) | test(=index_service::tests::checkpoints_avoid_rebuilding_after_the_journal_wraps) | test(=index_service::tests::defers_building_while_resources_are_tight) | \
+    test(=index_service::tests::excluded_folders_are_not_indexed_and_invalidate_the_cache) | test(=index_service::tests::falls_back_to_the_older_file_when_the_newer_is_damaged) | test(=index_service::tests::folder_sizes_come_from_the_index_only_when_journaled_and_live) | \
+    test(=index_service::tests::hidden_profiles_count_from_the_index) | test(=index_service::tests::incremental_rebuilds_list_only_changed_folders) | test(=index_service::tests::incremental_rewalks_still_walk_fully_every_week) | \
+    test(=index_service::tests::items_come_from_the_index_only_while_it_is_current) | test(=index_service::tests::journal_catches_up_on_changes_made_while_closed) | test(=index_service::tests::journal_gaps_trigger_a_rebuild) | \
+    test(=index_service::tests::loads_the_newer_saved_file_by_its_header) | test(=index_service::tests::lost_watch_events_soon_after_a_rebuild_are_caught_up_later) | test(=index_service::tests::merged_changes_survive_a_restart) | \
+    test(=index_service::tests::passive_mode_only_reads_the_cache) | test(=index_service::tests::rebuilds_say_why) | test(=index_service::tests::removals_of_what_the_index_never_had_are_dropped) | \
+    test(=index_service::tests::serves_the_cached_index_while_rebuilding) | test(=index_service::tests::similar_searches_dont_narrow_from_exact_ones) | test(=index_service::tests::skips_build_folders_when_asked) | \
+    test(=index_service::tests::the_service_going_away_is_followed_again_not_rebuilt) | test(=index_service::tests::usage_below_walks_skipped_folders_together_and_reports) | test(=index::tests::big_sizes_round_trip) | \
+    test(=index::tests::builds_from_a_listing_with_the_same_rules_and_walks_the_rest) | test(=index::tests::builds_set_aside_little_more_than_they_use) | test(=index::tests::builds_without_entering_links_or_recycle_bin) | \
+    test(=index::tests::children_of_finds_each_folder_once) | test(=index::tests::exact_and_similar_searches_split_the_fuzzy_matches) | test(=index::tests::filters_by_extension_size_date_and_kind) | \
+    test(=index::tests::folder_sizes_follow_the_overlay) | test(=index::tests::folder_sizes_from_the_index_match_a_walk) | test(=index::tests::identical_names_are_stored_once) | \
+    test(=index::tests::items_under_a_folder_include_changes_and_leave_out_hidden_ones) | test(=index::tests::items_under_follow_changes_and_name_what_is_not_indexed) | test(=index::tests::merging_the_overlay_matches_a_fresh_walk) | \
+    test(=index::tests::name_marks_follow_the_pool) | test(=index::tests::narrowing_gives_the_same_results) | test(=index::tests::overlay_adds_and_removes_after_the_build) | \
+    test(=index::tests::queries_find_the_same_on_a_generated_index) | test(=index::tests::ranks_highlights_hidden_and_folder_queries) | test(=index::tests::refresh_keeps_what_it_cannot_list) | \
+    test(=index::tests::refresh_lists_again_what_it_cannot_trust) | test(=index::tests::refresh_lists_only_folders_that_may_have_changed) | test(=index::tests::similar_matches_leave_exact_names_out_while_scanning) | \
+    test(=index::tests::skips_nas_snapshots_recycle_bins_and_thumbnails) | test(=index::tests::skips_watch_events_outside_or_in_system_folders) | test(=index::tests::snapshots_are_skipped_wherever_they_appear) | \
+    test(=index::tests::stops_walking_at_the_item_limit) | test(=index::tests::the_first_pass_over_names_finds_the_same) | test(=index::tests::usage_from_the_index_counts_files_changed_since_the_build) | \
+    test(=link::tests::relative_targets_resolve_from_the_link_folder) | test(=net::tests::bare_server_paths_are_recognized) | test(=net::tests::finds_the_server_of_unc_paths) | \
+    test(=rank::tests::frecent_hits_match_filter_and_check_the_disk) | test(=rank::tests::use_never_lifts_a_worse_match_above_a_better_one) | test(=search::tests::a_search_inside_a_snapshot_folder_walks_it) | \
+    test(=search::tests::content_search_finds_text_inside_documents_only_when_asked) | test(=search::tests::content_search_reads_files_and_keeps_the_line) | test(=search::tests::exact_search_then_similar_ones_after_it) | \
+    test(=search::tests::filters_apply_while_walking_and_rewalk_when_changed) | test(=search::tests::folders_the_index_skips_are_walked) | test(=search::tests::indexed_network_folders_are_not_walked) | \
+    test(=search::tests::network_folders_are_listed_several_at_once) | test(=search::tests::skips_hidden_and_links) | test(=search::tests::snapshots_on_a_share_are_not_walked) | \
+    test(=search::tests::walks_subfolders_and_ranks_by_fuzzy_score) | test(=service::tests::network_folders_show_their_last_contents_first) | test(=service::tests::unreachable_server_fails_fast) | \
+    test(=service::watch_hub::tests::deltas_are_not_held_back) | test(=takeover::tests::bypass_holds_without_using_up) | test(=takeover::tests::bypass_is_used_once_and_expires) | \
+    test(=takeover::tests::launch_target_gives_the_watchers_answer) | test(=takeover::tests::selected_names_keep_items_of_the_folder) | test(=verify::tests::differences_missing_files_and_sizes_are_reported_by_relative_path) | \
+    test(=verify::tests::identical_trees_pass_and_count_their_bytes) | test(=watches::tests::a_removed_volume_is_not_reopened_and_dropped_watches_are_gone) | test(=watches::tests::releasing_a_volume_closes_only_its_watches_and_rearming_reopens_them) | \
+    test(=watches::tests::volume_keys_ignore_case_and_verbatim_prefixes) | test(=watches::tests::watches_started_while_released_wait_for_rearm) | \
+    test(=failure::tests::retry_picks_the_selected_items_that_hold_failures)
+) |
+package(arke-app) & (
+    test(=api::tests::every_error_code) | test(=api::tests::open_queues_the_folder_and_what_to_select) | test(=api::tests::requests_parse) | \
+    test(=arg_tests::the_shells_drive_root_argument_gets_its_backslash_back) | test(=crashlog::tests::a_panic_that_ends_the_process_leaves_its_lines_in_the_file) | test(=explorer::dnd::tests::same_volume_moves_other_volume_copies) | \
+    test(=explorer::menu::compress_name_tests::several_items_take_the_folder_name) | test(=explorer::ops::tests::copies_pair_with_their_sources_in_order_or_by_name) | test(=explorer::ops::tests::failure_reports_name_the_items_and_say_what_to_do) | \
+    test(=explorer::ops::tests::the_recycle_bin_is_asked_about_once_per_drive) | test(=explorer::path_bar::tests::splits_typed_paths) | test(=explorer::sizes::tests::changes_outdate_the_folder_and_its_ancestors) | \
+    test(=explorer::tab_title_tests::tab_titles_name_the_folder_share_or_drive) | test(=external::tests::the_message_carries_the_path_as_it_is_and_the_user_sid) | test(=folder_views::tests::keys_ignore_case_and_trailing_separators) | \
+    test(=global_search::tests::each_volume_is_indexed_once) | test(=global_search::tests::the_system_drive_is_a_volume) | test(=home::tests::recent_folders_are_shortened_to_places) | \
+    test(=place_names::tests::a_custom_name_replaces_the_default_and_empty_restores_it) | test(=place_names::tests::a_drive_keeps_its_letter_out_of_the_editable_name) | test(=place_names::tests::only_drive_roots_have_a_letter) | \
+    test(=properties::count_folder_tests::a_drive_comes_from_the_file_table) | test(=properties::count_folder_tests::a_drive_whose_table_fails_is_walked) | test(=properties::count_folder_tests::a_spinning_disk_counts_from_the_table) | \
+    test(=properties::count_folder_tests::a_stopped_read_learns_the_whole_walk) | test(=properties::count_folder_tests::a_walk_handed_over_for_nothing_goes_on) | test(=properties::count_folder_tests::folders_in_one_window_share_what_they_learn) | \
+    test(=properties::count_folder_tests::the_walk_does_not_wait_for_the_table_it_beat) | test(=search_history::tests::servers_and_relative_paths_are_not_recorded) | test(=settings::tests::remembers_the_shares_of_network_folders) | \
+    test(=tests::a11y_tree::a_favorite_that_is_the_current_folder_is_the_selected_row) | test(=tests::a11y_tree::a_folder_shows_the_name_its_desktop_ini_gives) | test(=tests::a11y_tree::every_control_is_named) | \
+    test(=tests::a11y_tree::f6_names_each_area) | test(=tests::a11y_tree::home_cards_are_named_and_read_as_the_keyboard_moves) | test(=tests::a11y_tree::sidebar_tree_rows_sit_under_their_parent) | \
+    test(=tests::a11y_tree::sidebar_tree_rows_tell_their_level) | test(=tests::a11y_tree::tab_brings_the_control_into_view) | test(=tests::a11y_tree::tab_reaches_every_settings_control) | \
+    test(=tests::a11y_tree::tab_stays_in_the_remove_dialog) | test(=tests::a11y_tree::the_sidebar_is_usable_from_the_keyboard_when_the_tree_does_not_follow) | test(=tests::a11y_tree::the_similar_results_row_reads_as_the_focused_item) | \
+    test(=tests::archive_password::a_protected_zip_asks_for_its_password) | test(=tests::archive_password::cancelling_the_password_extracts_nothing) | test(=tests::click_parity::a_run_of_clicks_opens_on_the_even_ones_only) | \
+    test(=tests::click_parity::ctrl_double_click_opens_a_tab_on_even_counts_only) | test(=tests::click_parity::double_click_mode_opens_on_even_counts_in_nested_folders) | test(=tests::click_parity::single_click_mode_launches_a_file_once_per_run) | \
+    test(=tests::click_parity::single_click_mode_opens_on_every_click_of_a_run) | test(=tests::column_view::a_drive_root_lists_the_drives) | test(=tests::column_view::a_drop_into_the_parent_column_shows_up_in_it) | \
+    test(=tests::column_view::a_failed_parent_listing_shows_why_and_is_retried) | test(=tests::column_view::a_fitted_column_shows_its_names_whole) | test(=tests::column_view::a_wide_parent_column_gives_way_in_a_smaller_window) | \
+    test(=tests::column_view::double_clicking_a_divider_fits_the_column) | test(=tests::column_view::dragging_the_parent_divider_sizes_and_saves_it) | test(=tests::column_view::dragging_the_preview_edge_sizes_the_current_column) | \
+    test(=tests::column_view::dropping_on_a_parent_column_folder_moves_or_copies_into_it) | test(=tests::column_view::dropping_on_parent_column_empty_space_goes_to_its_folder) | test(=tests::column_view::f5_relists_the_parent_column) | \
+    test(=tests::column_view::fitting_short_names_keeps_the_minimum) | test(=tests::column_view::hovering_the_more_button_in_a_drag_lists_levels_to_drop_on) | test(=tests::column_view::the_parent_column_follows_hidden_items_and_the_sort) | \
+    test(=tests::column_view::the_parent_column_follows_its_watcher) | test(=tests::context_menu::cloud_folders_offer_keep_and_free_up_space) | test(=tests::context_menu::context_menu_items_selection_and_keyboard) | \
+    test(=tests::context_menu::custom_open_with_programs_show_in_the_menu) | test(=tests::context_menu::open_with_opens_choose_another_app_for_one_file) | test(=tests::context_menu::shortcuts_to_folders_open_inside_arke) | \
+    test(=tests::drag_drop::alt_drop_asks_what_to_do) | test(=tests::drag_drop::alt_tab_mid_drag_hands_the_files_to_windows) | test(=tests::drag_drop::dragging_a_selection_out_carries_a_count) | \
+    test(=tests::drag_drop::dragging_back_into_the_window_resumes_arkes_own_drag) | test(=tests::drag_drop::dragging_files_out_of_the_window_hands_them_to_windows) | test(=tests::drag_drop::dragging_over_a_window_on_top_of_arke_hands_off_to_windows) | \
+    test(=tests::drag_drop::drag_selected_files_into_a_folder) | test(=tests::drag_drop::right_button_drag_asks_what_to_do_on_drop) | test(=tests::external_programs::copies_go_to_the_external_copy_program_when_set) | \
+    test(=tests::external_programs::space_goes_to_the_external_preview_program_when_set) | test(=tests::external_programs::space_starts_the_fallback_when_the_pipe_is_missing) | test(=tests::external_programs::space_writes_to_the_preview_pipe_without_starting_a_program) | \
+    test(=tests::favorites::a_favorite_is_renamed_where_it_shows) | test(=tests::file_ops::copy_cut_paste_through_clipboard) | test(=tests::file_ops::ctrl_y_redoes_the_last_undo_until_something_new_happens) | \
+    test(=tests::file_ops::delete_after_filtering_never_hits_hidden_items) | test(=tests::file_ops::delete_recycles_and_selects_next) | test(=tests::file_ops::deleting_a_search_hit_removes_it_from_the_results) | \
+    test(=tests::file_ops::deleting_where_there_is_no_recycle_bin_asks_first) | test(=tests::file_ops::failed_delete_names_the_program_and_retries_only_what_failed) | test(=tests::file_ops::move_selection_into_a_new_folder) | \
+    test(=tests::file_ops::redo_replays_what_the_operation_actually_did) | test(=tests::file_ops::shortcut_names_follow_windows_and_never_overwrite) | test(=tests::folder_sizes::a_relisting_while_sizes_compute_keeps_the_size_order) | \
+    test(=tests::folder_sizes::folder_sizes_are_computed_in_the_background) | test(=tests::folder_sizes::going_up_in_a_size_sorted_folder_keeps_the_folder_on_screen) | test(=tests::folder_sizes::only_folders_on_screen_are_measured_until_needed) | \
+    test(=tests::folder_sizes::recent_folder_sizes_are_reused_instead_of_walking_again) | test(=tests::folder_sizes::size_order_follows_the_folder_being_shown) | test(=tests::folder_sizes::sorting_by_size_reorders_once_when_sizes_are_done) | \
+    test(=tests::folder_sizes::sorting_by_size_uses_folder_sizes) | test(=tests::folder_sizes::type_order_does_not_wait_for_folder_sizes) | test(=tests::folder_views::columns_view_keeps_columns_while_browsing) | \
+    test(=tests::folder_views::defaults_reach_folders_without_a_remembered_view) | test(=tests::folder_views::search_results_record_nothing) | test(=tests::idle::an_idle_window_asks_for_no_redraws) | \
+    test(=tests::idle::closing_the_last_window_frees_thumbnails) | test(=tests::integration_api::open_with_select_selects_once_listed) | test(=tests::integration_api::state_lists_tabs_and_both_sides_of_a_split) | \
+    test(=tests::integration_api::the_published_state_follows_the_window) | test(=tests::listing::a_localized_folder_sorts_jumps_and_renames_by_its_shown_name) | test(=tests::listing::column_view_moves_with_arrows_and_lists_the_parent) | \
+    test(=tests::listing::double_click_on_empty_space_goes_up_when_enabled) | test(=tests::listing::hung_network_share_never_blocks_ui) | test(=tests::listing::keyboard_navigation_typeahead_and_history) | \
+    test(=tests::listing::missing_start_folder_shows_error_state) | test(=tests::listing::opened_files_carry_the_view_sort) | test(=tests::listing::opening_files_and_loading_places_run_off_ui_thread) | \
+    test(=tests::listing::profile_folder_is_named_after_the_account) | test(=tests::network::remote_shell_passes_local_calls_through_and_keeps_servers_out) | test(=tests::network::server_lists_its_shares_and_up_returns_to_it) | \
+    test(=tests::network::share_roots_are_never_changed) | test(=tests::path_bar::copy_as_path_and_the_path_bar_menu) | test(=tests::path_bar::path_bar_expands_environment_variables) | \
+    test(=tests::path_bar::path_bar_file_path_opens_file_and_selects_it) | test(=tests::path_bar::typing_a_command_in_the_path_bar_runs_it_here) | \
+    test(=tests::place_names::a_mapped_drive_is_renamed_in_the_sidebar) | test(=tests::place_names::a_mapped_drive_is_renamed_on_home) | test(=tests::place_names::an_empty_name_restores_the_default) | \
+    test(=tests::place_names::the_collapsed_sidebar_uses_the_name) | test(=tests::place_names::the_name_shows_wherever_the_drive_does) | test(=tests::popup_menus::a_plain_click_on_the_menus_delete_button_recycles) | \
+    test(=tests::popup_menus::shift_click_on_the_menus_delete_button_asks_to_delete_permanently) | test(=tests::popup_menus::the_path_bar_folder_menu_closes_when_its_chevron_is_pressed_again) | test(=tests::popup_menus::the_path_bar_folder_menu_opens_under_the_bar_or_above_it) | \
+    test(=tests::popup_menus::the_path_bar_lists_the_drives_before_the_first_segment) | test(=tests::preview_info::a_folder_keeps_its_details_beside_its_contents) | test(=tests::preview_info::a_loading_video_shows_the_picture_placeholder_in_quick_look) | \
+    test(=tests::preview_info::a_loading_video_shows_the_picture_placeholder_in_the_pane) | test(=tests::preview_info::a_search_hit_reads_its_creation_time) | test(=tests::preview_info::a_video_previews_a_frame) | \
+    test(=tests::preview_media::grid_view_shows_the_first_page_of_pdfs) | test(=tests::preview_media::gz_files_show_what_they_hold) | test(=tests::preview_media::svg_files_are_rendered_in_the_preview) | \
+    test(=tests::preview_media::the_preview_frame_hugs_a_wide_picture) | test(=tests::preview_media::the_previous_picture_leaves_the_gpu_atlas) | test(=tests::preview_pane::quick_look_buttons_move_and_open) | \
+    test(=tests::preview_pane::space_opens_quick_look_with_text_preview) | test(=tests::preview_resave::an_unchanged_entry_keeps_the_preview) | test(=tests::preview_resave::a_save_during_a_slow_load_does_not_keep_the_old_text) | \
+    test(=tests::preview_resave::deleted_then_made_again_is_selected_and_previewed_again) | test(=tests::preview_resave::replaced_with_the_same_size_updates_the_preview) | test(=tests::preview_resave::written_in_place_updates_the_preview_and_the_size) | \
+    test(=tests::preview_shelf::a_recheck_racing_a_watcher_delta_still_shows_the_items) | test(=tests::preview_shelf::a_wide_csv_scrolls_sideways_while_code_still_wraps) | test(=tests::preview_shelf::a_wide_spreadsheet_scrolls_sideways_in_the_pane) | \
+    test(=tests::preview_shelf::cloud_folders_are_announced_and_rechecked) | test(=tests::preview_shelf::cloud_states_come_from_the_scan) | test(=tests::preview_shelf::missing_shelf_items_are_marked_and_skipped) | \
+    test(=tests::preview_shelf::placeholders_listed_as_plain_items_are_not_marked_not_synced) | test(=tests::preview_shelf::quick_look_turns_pdf_pages) | \
+    test(=tests::preview_shelf::the_pane_scrolls_through_every_pdf_page) | test(=tests::properties_card::a_checksum_can_be_cancelled) | test(=tests::properties_card::a_downloaded_file_can_be_unblocked) | \
+    test(=tests::properties_card::a_drive_has_only_open_and_copy) | test(=tests::properties_card::attributes_can_reach_the_items_inside) | test(=tests::properties_card::a_video_shows_a_frame) | \
+    test(=tests::properties_card::quick_actions_for_a_file) | test(=tests::properties_card::quick_actions_for_a_folder_and_a_drive) | test(=tests::properties_card::several_items_share_one_space_card) | \
+    test(=tests::properties_card::the_attributes_sit_under_the_times_when_there_is_no_space_card) | test(=tests::properties_card::the_checksum_is_calculated_on_click_and_copied) | test(=tests::properties_card::the_picture_at_the_top) | \
+    test(=tests::properties_card::the_space_card_shows_where_the_space_goes) | test(=tests::properties_window::a_cloud_placeholder_is_never_opened) | test(=tests::properties_window::a_drive_shows_its_capacity) | \
+    test(=tests::properties_window::a_file_shows_its_details) | test(=tests::properties_window::a_folder_is_counted_in_the_background) | test(=tests::properties_window::alt_click_opens_the_window_in_single_click_mode) | \
+    test(=tests::properties_window::alt_double_click_opens_the_window) | test(=tests::properties_window::alt_enter_opens_the_window) | test(=tests::properties_window::a_shortcut_shows_its_target) | \
+    test(=tests::properties_window::counting_can_be_stopped) | test(=tests::properties_window::several_items_share_attributes) | test(=tests::properties_window::the_name_is_edited_in_place) | \
+    test(=tests::properties_window::the_program_can_be_changed) | test(=tests::quick_look::ctrl_wheel_zooms_text_in_quick_look) | test(=tests::quick_look::wheel_scrolls_text_in_quick_look) | \
+    test(=tests::quiet_toasts::a_failed_operation_still_shows_its_error) | test(=tests::quiet_update::a_download_from_before_a_restart_waits_again) | test(=tests::quiet_update::after_a_background_start_it_goes_in_soon) | \
+    test(=tests::recycle_bin::deleting_from_the_bin_reports_items_that_failed) | test(=tests::recycle_bin::the_recycle_bin_stays_open_when_its_tabs_drive_is_removed) | test(=tests::recycle_bin::the_recycle_bin_tab_keeps_nothing_of_a_removed_drive) | \
+    test(=tests::remote::copying_from_a_phone_downloads_nothing_and_pasting_downloads_with_progress) | test(=tests::rename::inline_rename_validates_names) | test(=tests::rename::slow_second_click_on_the_name_renames) | \
+    test(=tests::rename::tab_in_the_rename_box_moves_to_the_next_item) | test(=tests::search::content_search_finds_text_inside_documents) | test(=tests::search::content_search_on_an_indexed_share_uses_the_index) | \
+    test(=tests::search::filter_chips_and_content_search) | test(=tests::search::live_filter_small_and_large_directories) | test(=tests::search::network_content_search_reads_files_at_once) | \
+    test(=tests::search::no_filter_match_offers_wider_scopes) | test(=tests::search::search_box_scopes_reach_the_whole_computer) | test(=tests::search::search_subfolders_and_open_location) | \
+    test(=tests::search::search_with_hung_subfolder_streams_partial_results) | test(=tests::search_select::copy_and_delete_a_selection_from_two_folders) | test(=tests::search_select::ctrl_and_shift_clicks_select_results) | \
+    test(=tests::search_select::ctrl_a_selects_every_result) | test(=tests::search_select::double_click_on_location_opens_the_folder) | test(=tests::search_select::marquee_selects_results) | \
+    test(=tests::search_select::the_menu_and_drag_take_a_selection_from_two_folders) | test(=tests::search_select::the_shelf_takes_every_selected_result) | test(=tests::search::whole_computer_search_includes_chosen_network_locations) | \
+    test(=tests::search::whole_pc_results_put_what_you_open_first) | test(=tests::search::whole_pc_results_say_when_the_index_is_still_being_built) | test(=tests::settings_page::an_outdated_search_service_offers_an_update) | \
+    test(=tests::settings_search::arrows_pick_a_hit_and_a_click_goes_there) | test(=tests::settings_search::enter_shows_the_page_and_lights_the_setting) | test(=tests::settings_search::every_page_is_searched) | \
+    test(=tests::sidebar_home::pin_folders_favorites_and_expand_the_tree) | test(=tests::sidebar_keys::a_click_in_the_sidebar_leaves_the_keyboard_in_the_list) | test(=tests::sidebar_keys::f6_goes_round_the_window) | \
+    test(=tests::sidebar_keys::f6_lands_on_the_current_folder_when_the_tree_does_not_follow) | test(=tests::sidebar_keys::f6_lands_on_the_nearest_folder_above_when_the_current_one_is_hidden) | test(=tests::sidebar_keys::sidebar_rows_follow_the_density) | \
+    test(=tests::sidebar_keys::tab_goes_on_from_the_search_box_the_path_bar_and_the_tree) | test(=tests::sidebar_keys::tab_in_the_list_does_not_move_between_items) | test(=tests::sidebar_keys::tab_in_the_path_bar_completes_typed_text_then_moves_on) | \
+    test(=tests::sidebar_keys::tab_reaches_the_other_pane_and_shift_tab_comes_back) | test(=tests::sidebar_keys::tab_stays_put_in_a_menu_and_in_a_rename_box) | test(=tests::sidebar_keys::tab_walks_every_stop_and_shift_tab_walks_back) | \
+    test(=tests::sidebar_keys::tab_walks_the_stops_from_the_home_page) | test(=tests::sidebar_keys::tab_walks_the_stops_from_the_recycle_bin) | test(=tests::sidebar_keys::the_arrow_keys_switch_drives) | \
+    test(=tests::sidebar_keys::the_keyboard_walk_skips_the_hidden_favorites_not_the_hidden_home) | test(=tests::sidebar_keys::the_path_bar_folders_have_the_sidebar_menu) | test(=tests::sidebar_sections::a_click_during_the_drop_in_still_lands) | \
+    test(=tests::sidebar_sections::the_tab_list_has_a_scrollbar_once_full) | test(=tests::sidebar_tree::closing_a_followed_branch_is_left_alone) | test(=tests::sidebar_tree::following_a_folder_in_a_favorite_leaves_the_favorite_closed) | \
+    test(=tests::sidebar_tree::following_the_folder_can_be_turned_off) | test(=tests::sidebar_tree::inside_a_favorite_the_sidebar_scrolls_to_the_folder) | test(=tests::sidebar_tree::the_current_folder_is_scrolled_into_view) | \
+    test(=tests::sidebar_tree::the_tiles_stay_in_view_while_the_tree_follows) | test(=tests::sidebar_tree::the_tree_does_not_follow_until_the_menu_turns_it_on) | test(=tests::sidebar_tree::the_tree_follows_the_current_folder) | \
+    test(=tests::sidebar_tree::this_pc_collapses_and_stops_following) | test(=tests::sidebar_tree::turning_following_off_from_the_menu_leaves_the_tree) | test(=tests::sidebar_tree::unpinning_the_current_folder_follows_it) | \
+    test(=tests::similar_results::subfolder_search_lists_similar_names_after_exact_ones) | test(=tests::similar_results::the_similar_results_row_is_a_keyboard_stop) | test(=tests::similar_results::whole_pc_lists_names_as_typed_and_similar_ones_on_request) | \
+    test(=tests::similar_results::whole_pc_shows_similar_names_when_none_match_as_typed) | test(=tests::stuck_drag::escape_ends_a_right_drag_and_the_next_drag_does_not_ask) | test(=tests::tab_drag::files_dropped_on_a_horizontal_tab_go_into_its_folder) | \
+    test(=tests::tab_drag::files_dropped_on_a_vertical_tab_go_into_its_folder) | test(=tests::tab_drag::folders_and_tabs_dragged_onto_the_favorites_are_added_where_the_mark_shows) | test(=tests::tab_drag::folders_dragged_onto_the_pinned_list_are_pinned_there) | \
+    test(=tests::tabs::a_file_typed_in_a_pinned_tab_opens_without_a_duplicate_tab) | test(=tests::tabs::a_history_jump_back_to_home_shows_home) | test(=tests::tabs::a_history_jump_on_the_other_side_of_a_split) | \
+    test(=tests::tabs::a_history_jump_that_fails_leaves_the_timeline_alone) | test(=tests::tabs::a_history_menu_row_goes_to_its_folder_after_the_history_moved) | test(=tests::tabs_and_panes::ctrl_double_click_opens_a_folder_in_a_new_tab) | \
+    test(=tests::tabs_and_panes::ctrl_t_opens_typed_paths_recent_folders_and_splits) | test(=tests::tabs_and_panes::tabs_open_switch_and_close) | test(=tests::tabs::a_pinned_tab_opens_other_folders_in_a_new_tab) | \
+    test(=tests::tabs::a_very_long_folder_name_stays_inside_the_path_bar) | test(=tests::tabs::back_and_forward_tooltips_name_the_destination) | test(=tests::tabs::back_on_one_home_tab_does_not_touch_the_other) | \
+    test(=tests::tabs::closing_a_page_tab_returns_to_the_tab_it_came_from) | test(=tests::tabs::enter_on_a_found_folder_moves_to_the_list) | test(=tests::tabs::folder_keys_work_on_home) | \
+    test(=tests::tabs::history_jumps_and_the_timeline_round_trip_across_tabs) | test(=tests::tabs::history_menu_is_empty_without_history_and_capped) | test(=tests::tabs::history_menu_jumps_back_and_keeps_forward_consistent) | \
+    test(=tests::tabs::history_menu_jumps_to_and_over_pages) | test(=tests::tabs::new_folder_in_a_subfolder_of_a_pinned_tab) | test(=tests::tabs::opening_a_folder_already_in_a_tab_switches_to_it) | \
+    test(=tests::tabs::session_restore_brings_back_several_home_tabs) | test(=tests::tabs::synchronized_browsing_repeats_moves_in_the_other_pane) | test(=tests::tabs::the_collapsed_sidebar_has_pins_and_drives) | \
+    test(=tests::tabs::up_from_a_pinned_tab_selects_where_it_came_from) | test(=tests::tabs::window_title_follows_the_active_pane_and_names_pages) | test(=tests::tabs::window_title_follows_the_active_tab) | \
+    test(=tests::tests_columns::link_target_column_and_go_to_target) | test(=tests::tests_commands::a_key_another_command_has_can_be_swapped) | test(=tests::tests_commands::a_recorded_key_is_stored_and_works_at_once) | \
+    test(=tests::tests_commands::commands_run_in_the_active_pane) | test(=tests::tests_home_favorites::home_cards_follow_the_single_click_setting) | test(=tests::tests_home_keys::arrows_move_between_the_home_cards) | \
+    test(=tests::tests_home_keys::enter_opens_the_home_card) | test(=tests::tests_home_keys::tab_enters_the_home_page_on_favorites) | test(=tests::tests_home_keys::tab_walks_the_home_sections_then_leaves_the_page) | \
+    test(=tests::tests_home_keys::the_first_key_shows_the_ring) | test(=tests::text_input_menu::a_tab_completed_path_can_be_undone) | test(=tests::thumbnails::freed_thumbnails_come_back_from_the_compressed_copy_at_once) | \
+    test(=tests::thumbnails::grid_view_loads_thumbnails_and_icons_without_blocking) | test(=tests::thumbnails::grid_view_shows_video_frames) | test(=tests::thumbnails::network_folders_get_no_thumbnails_or_system_icons) | \
+    test(=tests::thumbnails::per_file_icon_types_are_asked_per_file) | test(=tests::thumbnails::unknown_types_get_the_registered_icon) | test(=tests::too_big_for_bin::cancelling_the_too_big_question_keeps_the_item) | \
+    test(=tests::too_big_for_bin::too_big_and_in_use_ask_for_one_and_report_the_other) | test(=tests::too_big_for_bin::too_big_for_the_bin_asks_then_deletes_just_that_permanently) | test(=tests::top_bar::a_moderately_narrow_pane_keeps_the_buttons_and_the_path) | \
+    test(=tests::top_bar::a_narrow_search_box_shows_the_short_placeholder) | test(=tests::top_bar::the_buttons_fold_before_the_path_bar_collapses) | test(=tests::top_bar::the_drive_stays_whole_while_the_path_folds) | \
+    test(=tests::top_bar::the_search_placeholder_follows_the_scope) | test(=tests::top_bar::the_selection_never_squeezes_the_path_bar) | test(=tests::views::expanding_a_folder_keeps_the_sections) | \
+    test(=tests::views::files_in_an_expanded_folder_drop_into_it) | test(=tests::views::folder_menu_new_folder_in_the_plain_list_opens_the_folder) | test(=tests::views::search_in_this_folder_from_the_menu) | \
+    test(=tests::views::search_results_sort_by_header_clicks) | test(=tests::views::thumbnails_follow_the_icon_size) | test(=tests::views::tree_copy_relative_path) | \
+    test(=tests::views::tree_expands_and_collapses_with_arrows) | test(=tests::views::tree_folder_menu_creates_inside_nested_folders) | test(=tests::views::tree_follows_sort_and_watcher) | \
+    test(=tests::views::tree_keeps_rows_in_place_while_expanding_and_collapsing) | test(=tests::views::tree_rows_feed_the_shelf_drags_and_redo) | test(=tests::views::tree_rows_rename_and_setting_off) | \
+    test(=tests::whats_new::a_declined_installer_keeps_the_notice_with_a_retry) | test(=tests::whats_new::an_installer_that_stops_early_leaves_arke_open) | \
+    test(=tests::blank_disc::a_blank_disc_shows_a_note_and_burns_in_file_explorer) | test(=tests::thumbnails::customized_folders_show_their_own_icon) | test(=workspace::shelf_view::tests::names_and_folders) | \
+    test(=workspace::sidebar::tests::the_tree_opens_from_the_innermost_root_down_to_the_parent) | \
+    test(=explorer::ops::tests::retry_and_removed_items_after_a_partial_delete) | \
+    test(=place_names::tests::a_favorite_name_is_kept_apart_from_place_names) | \
+    test(=place_names::tests::keys_ignore_case_and_trailing_separators) | \
+    test(=tests::place_names::f2_renames_the_open_mapped_drive) | \
+    test(=tests::startup::the_cold_start_is_timed_on_the_tab_shown)
+)
+)
+"""

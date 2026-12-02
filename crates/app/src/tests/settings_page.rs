@@ -250,8 +250,8 @@ fn the_wheel_over_dimmed_settings_scrolls_the_page(cx: &mut TestAppContext) {
     );
 }
 
-/// Settings › Search: a service installed by another version of Arke offers Update next to
-/// Remove, and says why; an up-to-date one shows only Remove.
+/// Settings › Search: only Windows offers controls for its NTFS service. An outdated service
+/// there offers Update next to Remove; Linux uses the system's plocate index instead.
 #[gpui::test]
 fn an_outdated_search_service_offers_an_update(cx: &mut TestAppContext) {
     use crate::settings::SettingsStore;
@@ -287,11 +287,14 @@ fn an_outdated_search_service_offers_an_update(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
     set(cx, None);
-    assert!(cx.debug_bounds("search-service").is_some(), "Remove");
+    assert_eq!(cx.debug_bounds("search-service").is_some(), cfg!(windows));
     assert!(cx.debug_bounds("search-service-update").is_none());
     set(cx, Some("0.5.2"));
-    assert!(cx.debug_bounds("search-service-update").is_some(), "Update");
-    assert!(cx.debug_bounds("search-service").is_some(), "Remove stays");
+    assert_eq!(
+        cx.debug_bounds("search-service-update").is_some(),
+        cfg!(windows)
+    );
+    assert_eq!(cx.debug_bounds("search-service").is_some(), cfg!(windows));
 }
 
 /// Settings › About › Show settings file shows the file in Arke, selected, and leaves

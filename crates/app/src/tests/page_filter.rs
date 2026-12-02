@@ -228,14 +228,15 @@ fn ctrl_f_elsewhere_is_unchanged(cx: &mut TestAppContext) {
 #[gpui::test]
 fn search_results_name_the_search_in_the_tab_and_path_bar(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
+    let root = if cfg!(windows) { r"C:\t" } else { "/t" };
     fs.insert_dir(
-        r"C:\t",
+        root,
         vec![dir("sub"), file("alpha.txt", 1), file("beta.txt", 1)],
     );
-    fs.insert_dir(r"C:\t\sub", vec![file("alpha2.txt", 1)]);
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
+    fs.insert_dir(Path::new(root).join("sub"), vec![file("alpha2.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, root);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    wait_until(cx, &view, "load", loaded(root));
     let titles = |cx: &mut VisualTestContext| ws.update(cx, |ws, cx| ws.tab_titles_for_test(cx));
     let tagged = |cx: &mut VisualTestContext| {
         cx.run_until_parked();

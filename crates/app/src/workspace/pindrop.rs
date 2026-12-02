@@ -245,12 +245,15 @@ impl PinDrag for ExternalPaths {
     }
 }
 
-/// The folders among `paths` (a drive root counts), in order. Reads metadata: off the UI thread.
-fn folders_among(fs: &dyn arke_core::Fs, paths: &[PathBuf]) -> Vec<PathBuf> {
+/// The folders among the native paths (a drive root counts), in order. Convert Linux URI-list
+/// names to Arke's lossless path representation before looking them up or storing a favorite.
+/// Reads metadata: off the UI thread.
+fn folders_among(fs: &dyn arke_core::Fs, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let paths = paths.into_iter();
+    #[cfg(target_os = "linux")]
+    let paths = paths.map(|path| arke_core::name::encode_path(&path));
     paths
-        .iter()
         .filter(|p| p.parent().is_none() || fs.stat(p).is_ok_and(|e| e.is_dir_like()))
-        .cloned()
         .collect()
 }
 
@@ -287,7 +290,7 @@ impl Workspace {
         let (tx, rx) = flume::bounded::<Vec<PathBuf>>(1);
         let checked = paths.clone();
         crate::explorer::spawn_thread("pin-hover-check", move || {
-            let _ = tx.send(folders_among(&*fs, &checked));
+            let _ = tx.send(folders_among(&*fs, checked));
         });
         cx.spawn(async move |this, cx| {
             if let Ok(folders) = rx.recv_async().await {
@@ -457,7 +460,7 @@ impl Workspace {
                 let fs = Arc::clone(&self.services.fs);
                 let (tx, rx) = flume::bounded::<Vec<PathBuf>>(1);
                 crate::explorer::spawn_thread("pin-check", move || {
-                    let _ = tx.send(folders_among(&*fs, &paths));
+                    let _ = tx.send(folders_among(&*fs, paths));
                 });
                 cx.spawn(async move |this, cx| {
                     if let Ok(folders) = rx.recv_async().await {

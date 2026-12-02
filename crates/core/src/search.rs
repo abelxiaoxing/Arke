@@ -736,12 +736,7 @@ fn gather(
     };
     match from_index(source, spec, cancel, progress, found) {
         FromIndex::Covered(tree) => {
-            let rest: Vec<PathBuf> = tree
-                .unindexed
-                .iter()
-                .map(String::as_str)
-                .map(rel_path)
-                .collect();
+            let rest: Vec<PathBuf> = tree.unindexed.into_iter().map(PathBuf::from).collect();
             if !rest.is_empty() {
                 walk_items(fs, spec, rest, threads, cancel, progress, found);
             }
@@ -749,11 +744,6 @@ fn gather(
         FromIndex::Stopped => {}
         FromIndex::Uncovered => walk_items(fs, spec, root, threads, cancel, progress, found),
     }
-}
-
-/// An index's relative `a\b` as a path relative to the root.
-fn rel_path(key: &str) -> PathBuf {
-    key.split('\\').filter(|part| !part.is_empty()).collect()
 }
 
 /// What the index made of a search's root.
@@ -1002,6 +992,10 @@ mod tests {
         )
     }
 
+    fn native_rel(rel: &str) -> String {
+        rel.split('/').collect::<PathBuf>().display().to_string()
+    }
+
     fn sorted(r: &SearchResults) -> Vec<String> {
         let mut found = rels(r);
         found.sort();
@@ -1079,26 +1073,29 @@ mod tests {
     fn chinese_names_are_found_by_pinyin() {
         let fs = FakeFs::new();
         fs.insert_dir(
-            r"C:\p",
+            "p",
             vec![dir("文档"), file("bg.png"), file("银行流水.xlsx")],
         );
-        fs.insert_dir(r"C:\p\文档", vec![file("报告.docx"), file("報告.pdf")]);
+        fs.insert_dir("p/文档", vec![file("报告.docx"), file("報告.pdf")]);
         let (sink, rx) = collect();
         let svc = SearchService::new(fs, sink);
-        let g = svc.start(PathBuf::from(r"C:\p"), false, "bg", Clock::default());
+        let g = svc.start(PathBuf::from("p"), false, "bg", Clock::default());
         let r = settle(&rx, g);
-        assert_eq!(sorted(&r), ["bg.png", r"文档\報告.pdf", r"文档\报告.docx"]);
+        assert_eq!(
+            sorted(&r),
+            ["bg.png", "文档/報告.pdf", "文档/报告.docx"].map(native_rel)
+        );
         assert_eq!(r.matched, 3, "each hit once");
         let g = svc.set_query("yinhang", Clock::default());
         assert_eq!(rels(&settle(&rx, g)), ["银行流水.xlsx"]);
         let g = svc.set_query("wendang", Clock::default());
         assert_eq!(rels(&settle(&rx, g)), ["文档"]);
         let g = svc.set_query("报告", Clock::default());
-        assert_eq!(rels(&settle(&rx, g)), [r"文档\报告.docx"]);
+        assert_eq!(rels(&settle(&rx, g)), [native_rel("文档/报告.docx")]);
         // Filters alone match every item, spellings' too: still counted once.
         let g = svc.set_query("ext:pdf", Clock::default());
         let r = settle(&rx, g);
-        assert_eq!(rels(&r), [r"文档\報告.pdf"]);
+        assert_eq!(rels(&r), [native_rel("文档/報告.pdf")]);
         assert_eq!(r.matched, 1);
     }
 
@@ -1236,23 +1233,31 @@ mod tests {
     #[test]
     fn indexed_folders_are_not_walked() {
         let fs = FakeFs::new();
-        fs.insert_dir(r"\\nas\s", vec![dir("docs")]);
-        fs.insert_dir(r"\\nas\s\docs", vec![file("plan.txt"), file("pic.jpg")]);
-        fs.set_content(r"\\nas\s\docs\plan.txt", b"budget".to_vec());
-        fs.insert_dir(r"C:\local", vec![dir("docs")]);
-        fs.insert_dir(r"C:\local\docs", vec![file("plan.txt"), file("pic.jpg")]);
-        fs.set_content(r"C:\local\docs\plan.txt", b"budget".to_vec());
-        fs.insert_dir(r"C:\other", vec![file("plan.txt")]);
+        let share_root = if cfg!(windows) {
+            r"\\nas\s"
+        } else {
+            "/mnt/share"
+        };
+        let local_root = "local";
+        for root in [share_root, local_root].map(Path::new) {
+            fs.insert_dir(root, vec![dir("docs")]);
+            let docs = root.join("docs");
+            fs.insert_dir(&docs, vec![file("plan.txt"), file("pic.jpg")]);
+            fs.set_content(docs.join("plan.txt"), b"budget".to_vec());
+        }
+        fs.insert_dir("other", vec![file("plan.txt")]);
+        let plan = native_rel("docs/plan.txt");
+        let pic = native_rel("docs/pic.jpg");
         let items = || {
             vec![
                 ("docs", dir("docs")),
-                (r"docs\plan.txt", file("plan.txt")),
-                (r"docs\pic.jpg", file("pic.jpg")),
+                (plan.as_str(), file("plan.txt")),
+                (pic.as_str(), file("pic.jpg")),
             ]
         };
         let asked = Arc::new(AtomicU32::new(0));
-        let share = indexed(r"\\nas\s", items(), &[], &asked);
-        let local = indexed(r"C:\local", items(), &[], &asked);
+        let share = indexed(share_root, items(), &[], &asked);
+        let local = indexed(local_root, items(), &[], &asked);
         let source: TreeSource = Arc::new(
             move |root: &Path, show_hidden: bool, cancel: &AtomicBool, found: &mut ItemSink<'_>| {
                 share(root, show_hidden, cancel, &mut *found)
@@ -1261,34 +1266,34 @@ mod tests {
         );
         let (sink, rx) = collect();
         let svc = SearchService::with_index(Arc::clone(&fs) as Arc<dyn Fs>, sink, Some(source));
-        let g = svc.start(PathBuf::from(r"\\nas\s"), false, "plan", Clock::default());
-        assert_eq!(rels(&settle(&rx, g)), [r"docs\plan.txt"]);
+        let g = svc.start(PathBuf::from(share_root), false, "plan", Clock::default());
+        assert_eq!(rels(&settle(&rx, g)), [plan.as_str()]);
         let g = svc.start(
-            PathBuf::from(r"\\nas\s"),
+            PathBuf::from(share_root),
             false,
             "content:budget",
             Clock::default(),
         );
         let r = settle(&rx, g);
-        assert_eq!((rels(&r), r.read), (vec![r"docs\plan.txt".to_owned()], 1));
+        assert_eq!((rels(&r), r.read), (vec![plan.clone()], 1));
         assert_eq!(fs.read_dir_calls(), 0, "the share was never listed");
 
-        let g = svc.start(PathBuf::from(r"C:\local"), false, "plan", Clock::default());
-        assert_eq!(rels(&settle(&rx, g)), [r"docs\plan.txt"]);
+        let g = svc.start(PathBuf::from(local_root), false, "plan", Clock::default());
+        assert_eq!(rels(&settle(&rx, g)), [plan.as_str()]);
         assert_eq!(fs.read_dir_calls(), 0, "the local folder was never listed");
         let asked_before = asked.load(Ordering::SeqCst);
         let g = svc.start(
-            PathBuf::from(r"C:\local"),
+            PathBuf::from(local_root),
             false,
             "content:budget",
             Clock::default(),
         );
         let r = settle(&rx, g);
-        assert_eq!((rels(&r), r.read), (vec![r"docs\plan.txt".to_owned()], 1));
+        assert_eq!((rels(&r), r.read), (vec![plan], 1));
         assert_eq!(fs.read_dir_calls(), 0, "nor for a content search");
         assert!(asked.load(Ordering::SeqCst) > asked_before);
 
-        let g = svc.start(PathBuf::from(r"C:\other"), false, "plan", Clock::default());
+        let g = svc.start(PathBuf::from("other"), false, "plan", Clock::default());
         assert_eq!(rels(&settle(&rx, g)), ["plan.txt"]);
         assert_eq!(fs.read_dir_calls(), 1, "no index covers it: walked");
     }
@@ -1298,15 +1303,15 @@ mod tests {
     #[test]
     fn without_a_current_index_the_folder_is_walked() {
         let fs = FakeFs::new();
-        fs.insert_dir(r"C:\big", vec![dir("a"), file("plan.txt")]);
-        fs.insert_dir(r"C:\big\a", vec![file("plan-a.txt")]);
+        fs.insert_dir("big", vec![dir("a"), file("plan.txt")]);
+        fs.insert_dir("big/a", vec![file("plan-a.txt")]);
         let asked = Arc::new(AtomicU32::new(0));
-        let source = indexed(r"C:\elsewhere", vec![], &[], &asked);
+        let source = indexed("elsewhere", vec![], &[], &asked);
         let (sink, rx) = collect();
         let svc = SearchService::with_index(Arc::clone(&fs) as Arc<dyn Fs>, sink, Some(source));
-        let g = svc.start(PathBuf::from(r"C:\big"), false, "plan", Clock::default());
+        let g = svc.start(PathBuf::from("big"), false, "plan", Clock::default());
         let r = settle(&rx, g);
-        assert_eq!(sorted(&r), [r"a\plan-a.txt", "plan.txt"]);
+        assert_eq!(sorted(&r), ["a/plan-a.txt", "plan.txt"].map(native_rel));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert_eq!((fs.read_dir_calls(), r.scanned), (2, 3));
     }
@@ -1352,7 +1357,7 @@ mod tests {
         };
         let sized = |e: Entry, size: u64| Entry { size, ..e };
         fs.insert_dir(
-            r"C:\t",
+            "tree",
             vec![
                 dir("docs"),
                 attrs(dir("secret"), 0x2),
@@ -1365,7 +1370,7 @@ mod tests {
             ],
         );
         fs.insert_dir(
-            r"C:\t\docs",
+            "tree/docs",
             vec![
                 when(sized(file("plan-big.txt"), 5_000_000), 1_600_000_000),
                 when(sized(file("photo-plan.jpg"), 2_000), 1_750_000_000),
@@ -1379,24 +1384,24 @@ mod tests {
                 attrs(file("plan-all.txt"), 0x1 | 0x2 | 0x4 | 0x20),
             ],
         );
-        fs.insert_dir(r"C:\t\docs\plan-folder", vec![file("inner.md")]);
-        fs.insert_dir(r"C:\t\secret", vec![file("plan-secret.txt")]);
-        fs.insert_dir(r"C:\t\loop", vec![file("plan-loop.txt")]);
-        fs.insert_dir(r"C:\t\#snapshot", vec![file("plan-old.txt")]);
-        fs.insert_dir(r"C:\t\$RECYCLE.BIN", vec![file("plan-gone.txt")]);
-        fs.insert_dir(r"C:\t\node_modules", vec![file("plan-lib.js")]);
+        fs.insert_dir("tree/docs/plan-folder", vec![file("inner.md")]);
+        fs.insert_dir("tree/secret", vec![file("plan-secret.txt")]);
+        fs.insert_dir("tree/loop", vec![file("plan-loop.txt")]);
+        fs.insert_dir("tree/#snapshot", vec![file("plan-old.txt")]);
+        fs.insert_dir("tree/$RECYCLE.BIN", vec![file("plan-gone.txt")]);
+        fs.insert_dir("tree/node_modules", vec![file("plan-lib.js")]);
         for path in [
-            r"C:\t\plan.txt",
-            r"C:\t\hidden-plan.txt",
-            r"C:\t\docs\plan-cloud.txt",
-            r"C:\t\docs\plan-offline.txt",
-            r"C:\t\docs\plan-folder\inner.md",
-            r"C:\t\secret\plan-secret.txt",
-            r"C:\t\node_modules\plan-lib.js",
+            "tree/plan.txt",
+            "tree/hidden-plan.txt",
+            "tree/docs/plan-cloud.txt",
+            "tree/docs/plan-offline.txt",
+            "tree/docs/plan-folder/inner.md",
+            "tree/secret/plan-secret.txt",
+            "tree/node_modules/plan-lib.js",
         ] {
             fs.set_content(path, b"the budget for this year".to_vec());
         }
-        let source = index_of(&fs, r"C:\t", true);
+        let source = index_of(&fs, "tree", true);
         // What a hit shows: where, its attribute letters, whether it's a placeholder, the line.
         let shown = |r: &SearchResults| {
             let mut hits: Vec<(String, &str, bool, Option<String>)> = r
@@ -1418,7 +1423,9 @@ mod tests {
         let walk = SearchService::new(Arc::clone(&fs) as Arc<dyn Fs>, sink);
         let (sink, irx) = collect();
         let index = SearchService::with_index(Arc::clone(&fs) as Arc<dyn Fs>, sink, Some(source));
-        let root = || PathBuf::from(r"C:\t");
+        let root = || PathBuf::from("tree");
+        let query_path = native_rel("docs/plan");
+        let cloud_path = native_rel("docs/plan-cloud.txt");
         for query in [
             "plan",
             "plan type:image",
@@ -1429,7 +1436,7 @@ mod tests {
             "type:folder",
             "file:",
             "ext:md",
-            r"docs\plan",
+            &query_path,
             "content:budget",
             "plan content:budget",
         ] {
@@ -1449,7 +1456,7 @@ mod tests {
                 );
                 let placeholder = shown(&from_index)
                     .into_iter()
-                    .find(|(rel, ..)| rel == r"docs\plan-cloud.txt");
+                    .find(|(rel, ..)| rel == &cloud_path);
                 if query == "plan" {
                     assert!(
                         placeholder.as_ref().is_some_and(|(_, _, cloud, _)| *cloud),
@@ -1462,6 +1469,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn indexed_search_preserves_case_and_literal_backslashes() {
+        let fs = FakeFs::new();
+        let upper = Path::new("tree/Docs");
+        let lower = Path::new("tree/docs");
+        fs.insert_dir(upper, vec![file("other.txt")]);
+        fs.set_content(upper.join("other.txt"), b"budget".to_vec());
+        fs.insert_dir(lower, vec![file(r"plan\old.txt")]);
+        fs.set_content(lower.join(r"plan\old.txt"), b"budget".to_vec());
+        let skipped = lower.join(r"src\lib").join("node_modules");
+        fs.insert_dir(&skipped, vec![file("lib.txt")]);
+        fs.set_content(skipped.join("lib.txt"), b"budget".to_vec());
+
+        let source = index_of(&fs, "tree", true);
+        let (sink, rx) = collect();
+        let svc = SearchService::with_index(fs, sink, Some(source));
+        let g = svc.start(
+            lower.to_path_buf(),
+            false,
+            "content:budget",
+            Clock::default(),
+        );
+        assert_eq!(
+            sorted(&settle(&rx, g)),
+            [r"plan\old.txt", r"src\lib/node_modules/lib.txt"]
+        );
     }
 
     /// A new search stops the index's pass of the last one: a source that never ends on its own

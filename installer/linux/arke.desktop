@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Arke
+Comment=A fast file explorer
+# The binary of the tar.gz: put its folder on the PATH, or change this to its full path.
+Exec=arke %F
+Icon=arke
+Terminal=false
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
+StartupWMClass=arke

@@ -82,7 +82,7 @@ mod view;
 mod viewopts;
 
 pub(crate) use dnd::{
-    DragPreview, DraggedFiles, DraggingOutside, PendingDragOut, RightDrag, ShelfDrag, accepts_drop,
+    DraggedFiles, DraggingOutside, PendingDragOut, RightDrag, ShelfDrag, accepts_drop,
     clear_drop_hover, drop_external_into, drop_into, drop_target_at, end_list_drag, hold_temp_drop,
     in_temp_folder, list_drag_ended, new_drop_folder, report_drop_target, report_external_target,
     stop_drag,
@@ -91,10 +91,10 @@ pub(crate) use dnd::{
 pub(crate) use dnd::{ListDragStart, drop_hover_for_test};
 pub(crate) use icons::IconSize;
 pub(crate) use layout::{SharedPreview, shared_preview};
-pub(crate) use menu::{app_name, open_with_list, pin_is_submenu};
+pub(crate) use menu::{OpenWithApp, app_name, open_with_list, pin_is_submenu, reveal_label_key};
 #[cfg(test)]
 pub(crate) use preview::PreviewBody;
-#[cfg(test)]
+#[cfg(all(windows, test))]
 pub(crate) use preview::VideoShown;
 #[cfg(test)]
 pub(crate) use preview::{Saved, saved_since, take_built_rows_for_test};
@@ -147,6 +147,7 @@ actions!(
         ShowProperties,
         OpenLocation,
         GoUp,
+        GoHome,
         GoBack,
         GoForward,
         Refresh,
@@ -245,6 +246,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", FocusComputerSearch, root),
         KeyBinding::new("alt-s", ToggleSearchMode, root),
         KeyBinding::new("ctrl-h", ToggleHidden, root),
+        // Explorer, GNOME Files and Dolphin alike: Alt+Home is the home folder.
+        KeyBinding::new("alt-home", GoHome, root),
         KeyBinding::new("ctrl-shift-c", CopyAsPath, root),
         KeyBinding::new("ctrl-shift-a", AddToShelf, root),
     ]);
@@ -512,6 +515,9 @@ pub(crate) enum ExplorerEvent {
     ConflictAsked,
     /// Needs a login for this network location (Workspace opens the dialog).
     NetLogin(PathBuf),
+    /// A foreground SFTP navigation can ask immediately instead of showing its sign-in action.
+    #[cfg(target_os = "linux")]
+    OfferSftpLogin(PathBuf),
     /// Extracting an archive needs its password (Workspace asks, then calls `extract_archive`).
     ArchivePassword(crate::archive_password::PasswordAsk),
     /// Moved to another folder (recorded in Recent).
@@ -634,6 +640,9 @@ struct PendingNav {
     generation: Gen,
     path: PathBuf,
     kind: NavKind,
+    /// Passive loads (session restore, background tabs, synchronized browsing) never ask to sign in.
+    #[cfg(target_os = "linux")]
+    offer_login: bool,
     /// Names to select once listed (e.g. "Open file location", or the items another program
     /// asked to show selected).
     select: Vec<Arc<str>>,
@@ -1520,6 +1529,8 @@ impl Explorer {
             generation,
             path,
             kind,
+            #[cfg(target_os = "linux")]
+            offer_login: kind != NavKind::Refresh,
             select,
             folder_view,
             fresh: false,
@@ -1539,6 +1550,18 @@ impl Explorer {
             });
         }));
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn keep_login_manual(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            pending.offer_login = false;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn has_open_dialog(&self) -> bool {
+        self.confirm_dialog.is_open() || self.quick_look.open
     }
 
     /// Opening a drive's root: asks, off the UI thread, whether it is an optical drive with a blank
@@ -2023,12 +2046,19 @@ impl Explorer {
     fn reload(&mut self, cx: &mut Context<Self>) {
         // Navigation in flight: resend it (e.g. when toggling hidden files) instead of refreshing
         // the old folder.
-        if let Some((path, kind, select)) = self
-            .pending
-            .as_ref()
-            .map(|p| (p.path.clone(), p.kind, p.select.clone()))
-        {
-            self.navigate_selecting_all(path, kind, select, cx);
+        if let Some(pending) = &self.pending {
+            #[cfg(target_os = "linux")]
+            let passive = !pending.offer_login;
+            self.navigate_selecting_all(
+                pending.path.clone(),
+                pending.kind,
+                pending.select.clone(),
+                cx,
+            );
+            #[cfg(target_os = "linux")]
+            if passive {
+                self.keep_login_manual();
+            }
         } else if let Some(path) = self.current_path().map(Path::to_path_buf) {
             self.navigate(path, NavKind::Refresh, cx);
             self.tree_relist();
@@ -2430,6 +2460,8 @@ impl Explorer {
     ) {
         self.refresh_failed();
         let failed_nav = self.pending.take();
+        #[cfg(target_os = "linux")]
+        let offer_login = failed_nav.as_ref().is_some_and(|p| p.offer_login);
         let restore = failed_nav
             .as_ref()
             .is_some_and(|p| p.kind != NavKind::Refresh);
@@ -2454,27 +2486,34 @@ impl Explorer {
             self.error =
                 Some(t!("error.open_failed", name = short_path(&path), error = error).into_owned());
         }
-        self.error_action = match kind {
-            FailKind::Offline => Some(ErrorAction::Retry(path.clone())),
-            FailKind::NeedsLogin => Some(ErrorAction::Login(path.clone())),
-            FailKind::Other => None,
-        };
         let offline = kind == FailKind::Offline;
         if offline && let Some(failed) = self.failed.as_mut() {
             failed.reason.push_str(&t!("error.auto_retry"));
         } else if offline && let Some(error) = self.error.as_mut() {
             error.push_str(&t!("error.auto_retry"));
         }
-        // Navigation failed: relist the previous folder to restore watching (the old
-        // watcher stopped when
-        // the generation changed).
+        // The failed navigation stopped the old watcher. Relist the folder that stayed on screen.
         if restore && let Some(back) = self.current_path().map(Path::to_path_buf) {
             self.navigate(back, NavKind::Refresh, cx);
         }
-        // Server unreachable: reopen automatically when it comes back (e.g. VPN connects).
-        if offline {
-            self.schedule_auto_retry(path, cx);
-        }
+        self.error_action = match kind {
+            FailKind::Offline => {
+                let action = ErrorAction::Retry(path.clone());
+                self.schedule_auto_retry(path, cx);
+                Some(action)
+            }
+            FailKind::NeedsLogin => {
+                #[cfg(target_os = "linux")]
+                if offer_login
+                    && arke_core::remote::RemoteUrl::from_path(&path)
+                        .is_some_and(|u| u.scheme == arke_core::remote::Scheme::Sftp)
+                {
+                    cx.emit(ExplorerEvent::OfferSftpLogin(path.clone()));
+                }
+                Some(ErrorAction::Login(path))
+            }
+            FailKind::Other => None,
+        };
         cx.notify();
     }
 
@@ -3167,10 +3206,11 @@ impl Explorer {
     fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
         // Quick Look seeks a video back and turns a PDF's pages first; otherwise the Details tree
         // collapses.
-        if self.video_seek_by(-preview::SEEK_STEP, cx)
-            || self.turn_pdf_page(preview::PageTurn::Prev, cx)
-            || self.tree_left(cx)
-        {
+        #[cfg(windows)]
+        if self.video_seek_by(-preview::SEEK_STEP, cx) {
+            return;
+        }
+        if self.turn_pdf_page(preview::PageTurn::Prev, cx) || self.tree_left(cx) {
             return;
         }
         if self.grid_active() {
@@ -3182,10 +3222,11 @@ impl Explorer {
     }
 
     fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
-        if self.video_seek_by(preview::SEEK_STEP, cx)
-            || self.turn_pdf_page(preview::PageTurn::Next, cx)
-            || self.tree_right(cx)
-        {
+        #[cfg(windows)]
+        if self.video_seek_by(preview::SEEK_STEP, cx) {
+            return;
+        }
+        if self.turn_pdf_page(preview::PageTurn::Next, cx) || self.tree_right(cx) {
             return;
         }
         if self.grid_active() {
@@ -3286,7 +3327,12 @@ impl Explorer {
         let show_hidden = settings.show_hidden;
         // Hidden rules (dotfiles, protected system files) live in core; set them and check whether
         // they changed.
-        arke_core::entry::set_hidden_rules(settings.hide_dotfiles, settings.show_protected);
+        arke_core::entry::set_hidden_rules(
+            settings.hide_dotfiles | cfg!(not(windows)),
+            settings.show_protected,
+        );
+        #[cfg(target_os = "linux")]
+        crate::platform::linux::file_ops::set_verify(settings.verify_copies);
         let rules = arke_core::entry::hidden_rules_version();
         // Showing hidden items applies to all tabs (global, like Explorer).
         if show_hidden != self.display.show_hidden || rules != self.display.hidden_rules {
@@ -3464,6 +3510,7 @@ impl Explorer {
             return;
         }
         // A video in fullscreen leaves fullscreen first, as players do; Esc again closes Quick Look.
+        #[cfg(windows)]
         if self.video_leave_fullscreen(cx) {
             return;
         }
@@ -3898,6 +3945,7 @@ impl Explorer {
         }
         // K plays or pauses the video Quick Look plays (Space closes Quick Look, as ever).
         // F switches it to fullscreen and back.
+        #[cfg(windows)]
         if (text.eq_ignore_ascii_case("k") && self.video_toggle_play(cx))
             || (text.eq_ignore_ascii_case("f") && self.video_toggle_fullscreen(cx))
         {
@@ -4041,10 +4089,7 @@ impl Explorer {
             return;
         }
         let expanded = self.services.shell.expand_env(&text);
-        let base = self
-            .display_path()
-            .map_or_else(|| PathBuf::from("C:\\"), Path::to_path_buf);
-        if let Some(target) = arke_core::path::resolve_input(&base, &expanded) {
+        if let Some(target) = arke_core::path::resolve_input(self.path_input_base(), &expanded) {
             // Typed in a pinned tab: it may be a file, which shouldn't get a tab of its own.
             if self.locked_elsewhere(&target) {
                 self.locked_nav(target, Vec::new(), cx);
