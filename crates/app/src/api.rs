@@ -515,14 +515,19 @@ fn respond(
     }
 }
 
-/// The live state: the windows this process published, in Z-order.
+/// The workspaces this process published, in system Z-order or most-recently-used order.
 struct Live;
 
 impl Env for Live {
     fn snapshot(&self) -> Snapshot {
-        snapshot(Some(
-            crate::platform::sys::windows_front_to_back().as_slice(),
-        ))
+        #[cfg(windows)]
+        {
+            snapshot(Some(&crate::platform::sys::windows_front_to_back()))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            snapshot(None)
+        }
     }
 
     fn probe(&self, path: &Path) -> Probe {
@@ -776,6 +781,19 @@ struct Published {
 /// Each workspace window's state, by GPUI window id.
 static WINDOWS: Mutex<BTreeMap<u64, Published>> = Mutex::new(BTreeMap::new());
 
+// X11 and Wayland both report focus to GPUI. Wayland deliberately has no global Z-order API.
+#[cfg(target_os = "linux")]
+static RECENT_WINDOWS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "linux")]
+pub(crate) fn activated(window: u64) {
+    let mut recent = RECENT_WINDOWS.lock();
+    if recent.first() != Some(&window) {
+        recent.retain(|id| *id != window);
+        recent.insert(0, window);
+    }
+}
+
 /// The pane is showing search results.
 fn searching(explorer: &Explorer) -> bool {
     explorer.search.mode && !explorer.query.trim().is_empty()
@@ -937,6 +955,8 @@ pub(crate) fn window_state(hwnd: isize, active_tab: usize, tabs: &[TabInput<'_>]
 /// A window closed.
 pub(crate) fn forget(window: u64) {
     WINDOWS.lock().remove(&window);
+    #[cfg(target_os = "linux")]
+    RECENT_WINDOWS.lock().retain(|id| *id != window);
 }
 
 /// The GPUI window id of the workspace window `hwnd`.
@@ -948,14 +968,35 @@ pub(crate) fn window_of(hwnd: isize) -> Option<u64> {
         .map(|(id, _)| *id)
 }
 
-/// The published windows: in `order` (HWNDs front to back), leaving out those not in it, or in
-/// the order they opened.
+/// Published workspaces, restricted to the HWNDs in `order` when Windows supplies them.
+/// On Linux order by observed activation, then by creation for windows not yet focused.
 pub(crate) fn snapshot(order: Option<&[isize]>) -> Snapshot {
-    let mut windows: Vec<Arc<WindowState>> = WINDOWS
-        .lock()
-        .values()
-        .map(|p| Arc::clone(&p.state))
-        .collect();
+    let published = WINDOWS.lock();
+    #[cfg(target_os = "linux")]
+    if order.is_none() {
+        let mut windows = Vec::with_capacity(published.len());
+        let recent = RECENT_WINDOWS.lock();
+        windows.extend(
+            recent
+                .iter()
+                .filter_map(|id| published.get(id))
+                .map(|p| Arc::clone(&p.state)),
+        );
+        if windows.len() != published.len() {
+            windows.extend(
+                published
+                    .iter()
+                    .rev()
+                    .filter(|(id, _)| !recent.contains(id))
+                    .map(|(_, p)| Arc::clone(&p.state)),
+            );
+        }
+        drop(recent);
+        return Snapshot { windows };
+    }
+    let mut windows: Vec<Arc<WindowState>> =
+        published.values().map(|p| Arc::clone(&p.state)).collect();
+    drop(published);
     if let Some(order) = order {
         windows.retain(|w| order.contains(&w.hwnd));
         windows.sort_by_key(|w| order.iter().position(|h| *h == w.hwnd));

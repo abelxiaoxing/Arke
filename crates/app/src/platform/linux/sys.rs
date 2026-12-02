@@ -98,11 +98,6 @@ pub(crate) fn serve_window_requests(
 ) {
 }
 
-/// Arke's windows front to back, as handles: Linux has none to give.
-pub(crate) fn windows_front_to_back() -> Vec<isize> {
-    Vec::new()
-}
-
 /// Brings Arke's window to the front over another program's: the compositor decides what gets
 /// the front, and ignores it when another program has it. Nothing to do that GPUI didn't.
 pub(crate) fn bring_to_front(_window: WindowRef, _also: Option<u32>) {}
@@ -423,7 +418,6 @@ mod tests {
         assert!(!pointer_is_touch_or_pen());
         assert!(!supports_mica());
         assert_eq!(system_accent(), None);
-        assert!(windows_front_to_back().is_empty());
         assert!(background_work_ok());
         assert!(!open_in_explorer("shell:::{CLSID}"));
         assert_eq!(search_service_version(), None);

@@ -56,6 +56,8 @@ pub(crate) fn save_place(window: WindowId, place: WindowPlace, cx: &mut App) {
 pub(crate) fn activated(handle: AnyWindowHandle, cx: &mut App) {
     cx.set_global(LastActiveWindow(Some(handle)));
     let window = handle.window_id();
+    #[cfg(target_os = "linux")]
+    crate::api::activated(window.as_u64());
     change(cx, |open| {
         if let Some(ix) = open.iter().position(|(id, _)| *id == window)
             && ix > 0

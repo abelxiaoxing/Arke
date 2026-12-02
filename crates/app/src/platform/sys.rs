@@ -228,7 +228,7 @@ pub(crate) use super::linux::sys::{
 // Arke's own windows
 #[cfg(target_os = "linux")]
 pub(crate) use super::linux::sys::{
-    bring_to_front, move_window, restore_window, serve_window_requests, windows_front_to_back,
+    bring_to_front, move_window, restore_window, serve_window_requests,
 };
 
 // Process and system
