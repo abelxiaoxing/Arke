@@ -892,7 +892,7 @@ fn the_whole_pc_status_tracks_the_system_index(cx: &mut TestAppContext) {
     ] {
         global.update(cx, |g, _| {
             g.plocate = provider;
-            g.status = Default::default();
+            g.status = arke_core::index_service::IndexStatus::default();
         });
         view.update(cx, |v, cx| {
             assert!(v.info_parts(cx).iter().any(|part| part == status.as_ref()));

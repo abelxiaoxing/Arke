@@ -83,21 +83,7 @@ pub(super) fn run_settled(
         let target = item
             .folder
             .join(item.new_name().map_or(name, std::ffi::OsStr::new));
-        let collision = match item.landing {
-            Landing::Duplicate => fsops::Collision::Number,
-            Landing::Replaces => op
-                .replaced
-                .iter()
-                .find(|seen| seen.path == target)
-                .and_then(|seen| {
-                    Some(fsops::Collision::Replace {
-                        size: seen.size,
-                        modified: seen.modified?,
-                    })
-                })
-                .unwrap_or(fsops::Collision::Refuse),
-            Landing::Free | Landing::Renamed(_) => fsops::Collision::Refuse,
-        };
+        let collision = reviewed_collision(op, &item.landing, &target);
         let target = real(&target);
         let source = real(&item.source);
         match fsops::transfer_to(&source, &target, moving, collision, &mut run) {
@@ -159,6 +145,26 @@ pub(super) fn run_settled(
     notify_completed(&op.op, &result);
     (result, (!made.is_empty()).then_some(Undo::Remove(made)))
 }
+
+/// Replace only the version observed during review; a newly appeared target is not approved.
+fn reviewed_collision(op: &SettledOp, landing: &Landing, target: &Path) -> fsops::Collision {
+    match landing {
+        Landing::Duplicate => fsops::Collision::Number,
+        Landing::Replaces => op
+            .replaced
+            .iter()
+            .find(|seen| seen.path == target)
+            .and_then(|seen| {
+                Some(fsops::Collision::Replace {
+                    size: seen.size,
+                    modified: seen.modified?,
+                })
+            })
+            .unwrap_or(fsops::Collision::Refuse),
+        Landing::Free | Landing::Renamed(_) => fsops::Collision::Refuse,
+    }
+}
+
 /// New-from-Template is a copy with keep-both conflicts, not an ordinary copy inferred from its
 /// source folder. Kept separate from [`run`] so no other caller can acquire that behavior by path.
 pub(crate) fn run_template(
