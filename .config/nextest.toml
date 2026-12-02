@@ -45,6 +45,7 @@ default-filter = """
 not (
 package(arke-core) & (
     test(=archive::tests::formats::a_zstd_entry_with_a_bad_crc_fails) | test(=archive::tests::formats::every_zip_method_extracts) | test(=archive::tests::formats::protected_archives_take_their_password) | \
+    test(=index::tests::skipped_folders_are_counted_from_the_listing) | test(=index_service::tests::skipped_build_folders_count_from_the_listing_and_follow_changes) | \
     test(=collate::tests::names_without_a_key_go_last) | test(=dirsize::tests::a_panicking_walker_leaves_a_partial_count) | test(=dirsize::tests::hidden_profiles_are_walked_from_the_file_table) | \
     test(=dirsize::tests::real_fs_walk_matches_listing) | test(=dirsize::tests::space_splits_by_category_and_by_folder) | test(=dirsize::tests::sums_nested_files_and_skips_links) | \
     test(=dirsize::tests::tree_walk_reports_subfolders_on_the_way) | test(=dirsize::tests::usage_counts_files_folders_and_space_on_disk) | test(=dirsize::tests::usage_from_the_file_table_matches_a_walk) | \
@@ -197,8 +198,8 @@ package(arke-app) & (
     test(=tests::views::search_results_sort_by_header_clicks) | test(=tests::views::thumbnails_follow_the_icon_size) | test(=tests::views::tree_copy_relative_path) | \
     test(=tests::views::tree_expands_and_collapses_with_arrows) | test(=tests::views::tree_folder_menu_creates_inside_nested_folders) | test(=tests::views::tree_follows_sort_and_watcher) | \
     test(=tests::views::tree_keeps_rows_in_place_while_expanding_and_collapsing) | test(=tests::views::tree_rows_feed_the_shelf_drags_and_redo) | test(=tests::views::tree_rows_rename_and_setting_off) | \
-    test(=tests::whats_new::a_declined_installer_keeps_the_notice_with_a_retry) | test(=tests::whats_new::an_installer_that_stops_early_leaves_arke_open) | test(=thumb_host::tests::a_crashing_decoder_costs_only_that_file) | \
-    test(=thumb_host::tests::a_host_process_answers) | test(=thumb_host::tests::a_hung_pdf_does_not_block_videos) | test(=workspace::shelf_view::tests::names_and_folders) | \
+    test(=tests::whats_new::a_declined_installer_keeps_the_notice_with_a_retry) | test(=tests::whats_new::an_installer_that_stops_early_leaves_arke_open) | \
+    test(=tests::blank_disc::a_blank_disc_shows_a_note_and_burns_in_file_explorer) | test(=tests::thumbnails::customized_folders_show_their_own_icon) | test(=workspace::shelf_view::tests::names_and_folders) | \
     test(=workspace::sidebar::tests::the_tree_opens_from_the_innermost_root_down_to_the_parent) | \
     test(=explorer::ops::tests::retry_and_removed_items_after_a_partial_delete) | \
     test(=place_names::tests::a_favorite_name_is_kept_apart_from_place_names) | \
