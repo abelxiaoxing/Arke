@@ -41,6 +41,8 @@ under `~/.cache/arke/`. The whole-computer search database belongs to `plocate`.
   session, its XIM module (`fcitx5-module-xorg`, `fcitx5-im`) in an X11 session.
 - Optional: `ffprobe` (from FFmpeg) for audio and video metadata in Properties. Opening a
   media file uses your desktop player and does not require it.
+- Optional: a desktop Secret Service (such as GNOME Keyring) to save SFTP passwords or key
+  passphrases across restarts. Without one, signing in still works for the current session.
 - Wayland sessions: a compositor with `xdg-shell` and `text-input-v3` (GNOME, KDE Plasma,
   Hyprland, Sway and others are fine). The first window's position is the compositor's.
 - X11 sessions: any X server, including Xwayland (`WAYLAND_DISPLAY` unset).

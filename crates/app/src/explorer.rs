@@ -508,6 +508,9 @@ pub(crate) enum ExplorerEvent {
     ConflictAsked,
     /// Needs a login for this network location (Workspace opens the dialog).
     NetLogin(PathBuf),
+    /// A foreground SFTP navigation can ask immediately instead of showing its sign-in action.
+    #[cfg(target_os = "linux")]
+    OfferSftpLogin(PathBuf),
     /// Extracting an archive needs its password (Workspace asks, then calls `extract_archive`).
     ArchivePassword(crate::archive_password::PasswordAsk),
     /// Moved to another folder (recorded in Recent).
@@ -630,6 +633,9 @@ struct PendingNav {
     generation: Gen,
     path: PathBuf,
     kind: NavKind,
+    /// Passive loads (session restore, background tabs, synchronized browsing) never ask to sign in.
+    #[cfg(target_os = "linux")]
+    offer_login: bool,
     /// Names to select once listed (e.g. "Open file location", or the items another program
     /// asked to show selected).
     select: Vec<Arc<str>>,
@@ -1516,6 +1522,8 @@ impl Explorer {
             generation,
             path,
             kind,
+            #[cfg(target_os = "linux")]
+            offer_login: kind != NavKind::Refresh,
             select,
             folder_view,
             fresh: false,
@@ -1535,6 +1543,18 @@ impl Explorer {
             });
         }));
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn keep_login_manual(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            pending.offer_login = false;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) const fn has_open_dialog(&self) -> bool {
+        self.confirm_dialog.is_open() || self.quick_look.open
     }
 
     /// Opening a drive's root: asks, off the UI thread, whether it is an optical drive with a blank
@@ -2019,12 +2039,19 @@ impl Explorer {
     fn reload(&mut self, cx: &mut Context<Self>) {
         // Navigation in flight: resend it (e.g. when toggling hidden files) instead of refreshing
         // the old folder.
-        if let Some((path, kind, select)) = self
-            .pending
-            .as_ref()
-            .map(|p| (p.path.clone(), p.kind, p.select.clone()))
-        {
-            self.navigate_selecting_all(path, kind, select, cx);
+        if let Some(pending) = &self.pending {
+            #[cfg(target_os = "linux")]
+            let passive = !pending.offer_login;
+            self.navigate_selecting_all(
+                pending.path.clone(),
+                pending.kind,
+                pending.select.clone(),
+                cx,
+            );
+            #[cfg(target_os = "linux")]
+            if passive {
+                self.keep_login_manual();
+            }
         } else if let Some(path) = self.current_path().map(Path::to_path_buf) {
             self.navigate(path, NavKind::Refresh, cx);
             self.tree_relist();
@@ -2426,6 +2453,8 @@ impl Explorer {
     ) {
         self.refresh_failed();
         let failed_nav = self.pending.take();
+        #[cfg(target_os = "linux")]
+        let offer_login = failed_nav.as_ref().is_some_and(|p| p.offer_login);
         let restore = failed_nav
             .as_ref()
             .is_some_and(|p| p.kind != NavKind::Refresh);
@@ -2450,27 +2479,34 @@ impl Explorer {
             self.error =
                 Some(t!("error.open_failed", name = short_path(&path), error = error).into_owned());
         }
-        self.error_action = match kind {
-            FailKind::Offline => Some(ErrorAction::Retry(path.clone())),
-            FailKind::NeedsLogin => Some(ErrorAction::Login(path.clone())),
-            FailKind::Other => None,
-        };
         let offline = kind == FailKind::Offline;
         if offline && let Some(failed) = self.failed.as_mut() {
             failed.reason.push_str(&t!("error.auto_retry"));
         } else if offline && let Some(error) = self.error.as_mut() {
             error.push_str(&t!("error.auto_retry"));
         }
-        // Navigation failed: relist the previous folder to restore watching (the old
-        // watcher stopped when
-        // the generation changed).
+        // The failed navigation stopped the old watcher. Relist the folder that stayed on screen.
         if restore && let Some(back) = self.current_path().map(Path::to_path_buf) {
             self.navigate(back, NavKind::Refresh, cx);
         }
-        // Server unreachable: reopen automatically when it comes back (e.g. VPN connects).
-        if offline {
-            self.schedule_auto_retry(path, cx);
-        }
+        self.error_action = match kind {
+            FailKind::Offline => {
+                let action = ErrorAction::Retry(path.clone());
+                self.schedule_auto_retry(path, cx);
+                Some(action)
+            }
+            FailKind::NeedsLogin => {
+                #[cfg(target_os = "linux")]
+                if offer_login
+                    && arke_core::remote::RemoteUrl::from_path(&path)
+                        .is_some_and(|u| u.scheme == arke_core::remote::Scheme::Sftp)
+                {
+                    cx.emit(ExplorerEvent::OfferSftpLogin(path.clone()));
+                }
+                Some(ErrorAction::Login(path))
+            }
+            FailKind::Other => None,
+        };
         cx.notify();
     }
 

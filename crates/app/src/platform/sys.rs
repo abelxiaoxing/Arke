@@ -312,7 +312,7 @@ pub(crate) use super::linux::sys::{
     SearchServiceJournal, search_service_installed, search_service_profiles, search_service_version,
 };
 
-// Remote places: where remembered passwords go (nowhere yet), and phones (none yet)
+// Remote places: where remembered passwords go (the Secret Service), and phones (none yet)
 #[cfg(target_os = "linux")]
 pub(crate) use super::linux::sys::{SystemPortable, SystemSecrets};
 

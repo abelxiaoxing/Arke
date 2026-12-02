@@ -28,6 +28,15 @@ const CHUNK: usize = 256 * 1024;
 /// Largest file downloaded for a preview.
 pub const PREVIEW_MAX: u64 = 32 * 1024 * 1024;
 
+/// A successful sign-in. A keyring failure does not close an authenticated connection.
+#[derive(Debug)]
+pub struct SignedIn {
+    /// The requested folder or file.
+    pub entry: Entry,
+    /// The user asked to remember a secret, but the system did not save it.
+    pub save_failed: bool,
+}
+
 /// Receives transfer progress; called on the transferring thread.
 pub trait TransferSink {
     /// Stop as soon as possible.
@@ -184,14 +193,14 @@ impl Remotes {
     }
 
     /// Signs in with `secret` (password, or the key file's passphrase), checking it by opening
-    /// `url`. On success the secret is kept for this session, and saved in Credential Manager
-    /// when `remember` is set. On failure nothing changes.
+    /// `url`. Only an accepted secret may enter the system credential store, and only when
+    /// `remember` is set. A failed sign-in restores the previous session secret.
     pub fn sign_in(
         &self,
         url: &RemoteUrl,
         secret: Option<String>,
         remember: bool,
-    ) -> RemoteResult<Entry> {
+    ) -> RemoteResult<SignedIn> {
         let origin = url.origin();
         let previous = {
             let mut session = self.session.lock();
@@ -201,19 +210,15 @@ impl Remotes {
             }
         };
         self.disconnect(url);
-        let result = self.stat(url);
-        match (&result, &secret) {
-            (Ok(_), Some(secret)) if remember => self.secrets.save(url, secret),
-            (Ok(_), _) => {}
-            (Err(_), _) => {
-                let mut session = self.session.lock();
-                match previous {
-                    Some(p) => session.insert(origin, p),
-                    None => session.remove(&origin),
-                };
-            }
-        }
-        result
+        let entry = self.stat(url).inspect_err(|_| {
+            let mut session = self.session.lock();
+            match previous {
+                Some(p) => session.insert(origin, p),
+                None => session.remove(&origin),
+            };
+        })?;
+        let save_failed = remember && secret.is_some_and(|s| !self.secrets.save(url, &s));
+        Ok(SignedIn { entry, save_failed })
     }
 
     /// Forgets the server: session password, saved password and open connection.

@@ -1,5 +1,5 @@
-//! Saved passwords: Windows Credential Manager, generic credential `Arke:<host>`, written only
-//! when the user ticks "Remember". Never in settings or any file of Arke's.
+//! Remembered passwords live in the operating system's credential store. Arke writes them only
+//! when the user ticks "Remember", never to its settings or files.
 
 use arke_core::remote::RemoteUrl;
 #[cfg(windows)]
@@ -9,8 +9,8 @@ use arke_core::wide;
 pub trait SecretStore: Send + Sync + 'static {
     /// The secret saved for this server and user.
     fn load(&self, url: &RemoteUrl) -> Option<String>;
-    /// Saves (replaces) the secret; failures are only logged.
-    fn save(&self, url: &RemoteUrl, secret: &str);
+    /// Saves (replaces) the secret and reports whether it was persisted.
+    fn save(&self, url: &RemoteUrl, secret: &str) -> bool;
     /// Removes a saved secret.
     fn forget(&self, url: &RemoteUrl);
 }
@@ -22,7 +22,9 @@ impl SecretStore for NoSecrets {
     fn load(&self, _: &RemoteUrl) -> Option<String> {
         None
     }
-    fn save(&self, _: &RemoteUrl, _: &str) {}
+    fn save(&self, _: &RemoteUrl, _: &str) -> bool {
+        false
+    }
     fn forget(&self, _: &RemoteUrl) {}
 }
 
@@ -172,12 +174,12 @@ impl SecretStore for CredentialManager {
         secret.filter(|_| url.user.as_deref() == Some(user.as_str()))
     }
 
-    fn save(&self, url: &RemoteUrl, secret: &str) {
+    fn save(&self, url: &RemoteUrl, secret: &str) -> bool {
         use windows::Win32::Security::Credentials::{
             CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
         };
         use windows::core::PWSTR;
-        let Some(user) = &url.user else { return };
+        let Some(user) = &url.user else { return false };
         let mut target = wide(target_name(url));
         let mut name = wide(user);
         let mut blob: Vec<u8> = secret.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -191,13 +193,15 @@ impl SecretStore for CredentialManager {
             ..Default::default()
         };
         // SAFETY: the buffers credential points to are valid for the call.
-        if let Err(err) = unsafe { CredWriteW(&raw const credential, 0) } {
+        let written = unsafe { CredWriteW(&raw const credential, 0) };
+        if let Err(err) = &written {
             log::warn!(
                 "Credential Manager did not save credentials for {}: {err}",
                 url.host
             );
         }
         blob.fill(0);
+        written.is_ok()
     }
 
     fn forget(&self, url: &RemoteUrl) {
@@ -207,7 +211,7 @@ impl SecretStore for CredentialManager {
             return;
         }
         let target = wide(target_name(url));
-        // Logged, not returned: forgetting is a best effort, as saving is.
+        // Forgetting is best effort; a failure is logged.
         // SAFETY: target is NUL-terminated.
         let deleted = unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) };
         if let Err(err) = deleted {

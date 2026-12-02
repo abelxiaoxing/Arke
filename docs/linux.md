@@ -46,6 +46,13 @@ checksummed candidate tarball; neither requires publishing a release.
   Pins and desktop bookmarks, the interface font and the Linux setup preset follow desktop
   conventions. There is no second key scheme.
   [See Chinese input in the address bar on Wayland.](../.github/assets/linux-fcitx5.png)
+- **SFTP.** Enter `sftp://user@host:2222/folder` in the address bar. If authentication is
+  needed, Arke opens the sign-in dialog for that folder. Check the SSH fingerprint before
+  trusting a new or changed host key. Passwords and key passphrases stay in memory unless you
+  select **Save credentials in the desktop keyring**. This uses the desktop's Secret Service
+  (for example GNOME Keyring), scoped to the server, port and account. If the keyring cannot
+  save the credentials, the connection still opens for this session. To remove an entry, use
+  the desktop keyring manager or remove the last saved location for that account from Arke.
 - **Copy, move and delete.** The Linux engine uses the shared conflict review: directories
   merge, while colliding files can be kept under a new name, replaced or skipped. A file
   that changes after review is not silently replaced. Undo removes new copies, not files

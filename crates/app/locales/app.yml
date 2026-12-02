@@ -5330,6 +5330,22 @@ net.remember:
   es: Recordar mis credenciales (las guarda Windows)
   pt-BR: Lembrar minhas credenciais (guardadas pelo Windows)
   ja: 資格情報を記憶する (Windows が保持)
+net.remember_keyring:
+  en: Save credentials in the desktop keyring
+  zh-TW: 將憑證儲存在系統鑰匙圈
+  zh-CN: 将凭据保存到系统密钥环
+  de: Zugangsdaten im Schlüsselbund speichern
+  es: Guardar las credenciales en el llavero del sistema
+  pt-BR: Salvar as credenciais no chaveiro do sistema
+  ja: 資格情報をシステムのキーリングに保存する
+net.keyring_not_saved:
+  en: Signed in, but the keyring did not save these credentials. They will be kept only until you quit Arke.
+  zh-TW: 已登入，但鑰匙圈未能儲存這次的憑證。結束 Arke 後便不會保留。
+  zh-CN: 已登录，但密钥环未能保存本次凭据。退出 Arke 后将不再保留。
+  de: Angemeldet, aber der Schlüsselbund konnte die Zugangsdaten nicht speichern. Sie bleiben nur bis zum Beenden von Arke erhalten.
+  es: Has iniciado sesión, pero el llavero no pudo guardar estas credenciales. Solo se conservarán hasta que cierres Arke.
+  pt-BR: A sessão foi iniciada, mas o chaveiro não salvou estas credenciais. Elas serão mantidas apenas até você sair do Arke.
+  ja: サインインしましたが、キーリングに資格情報を保存できませんでした。Arke を終了すると破棄されます。
 net.need_folder:
   en: 'Enter a shared folder, like \\server\share'
   zh-TW: "請輸入共用資料夾，例如 \\\\server\\share"

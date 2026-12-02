@@ -164,9 +164,8 @@ pub(crate) fn dos_device(_letter: char) -> Option<String> {
 pub(crate) use arke_platform::linux::net::LinuxNetProbe as SystemNetProbe;
 
 // Remote places
-/// Where remembered passwords go: nowhere yet. The freedesktop Secret Service is the place;
-/// until Arke talks to it, "Remember" is ticked in vain and the log says so.
-pub(crate) use arke_platform::linux::secrets::NoKeyring as SystemSecrets;
+/// Remembered passwords live in the desktop's Secret Service.
+pub(crate) use arke_platform::linux::secrets::DesktopSecrets as SystemSecrets;
 
 /// Phones and other portable devices: none until Arke reads the ones GVfs mounts.
 pub(crate) use arke_remote::mtp::NoDevices as SystemPortable;

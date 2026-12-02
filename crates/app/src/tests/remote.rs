@@ -39,7 +39,7 @@ fn setup_remote<'a>(
         remotes,
     };
     let start = PathBuf::from(start);
-    cx.add_window_view(move |window, cx| {
+    let (ws, cx) = cx.add_window_view(move |window, cx| {
         Workspace::new(
             services,
             start,
@@ -50,7 +50,10 @@ fn setup_remote<'a>(
             window,
             cx,
         )
-    })
+    });
+    #[cfg(target_os = "linux")]
+    cx.update(|window, _| window.activate_window());
+    (ws, cx)
 }
 
 fn wait(cx: &mut VisualTestContext, what: &str, done: &dyn Fn(&mut VisualTestContext) -> bool) {
@@ -195,13 +198,19 @@ fn signing_in_to_an_address_without_a_user_opens_the_folder(cx: &mut TestAppCont
             cx,
         );
     });
-    wait(cx, "sign-in is offered", &|cx| {
-        view.update(cx, |v, _| {
-            matches!(v.error_action, Some(crate::explorer::ErrorAction::Login(_)))
-        })
-    });
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.run_error_action(window, cx));
+    #[cfg(not(target_os = "linux"))]
+    {
+        wait(cx, "sign-in is offered", &|cx| {
+            view.update(cx, |v, _| {
+                matches!(v.error_action, Some(crate::explorer::ErrorAction::Login(_)))
+            })
+        });
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| v.run_error_action(window, cx));
+        });
+    }
+    wait(cx, "sign-in dialog opens", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_some()
     });
     let dialog = ws.update(cx, |ws, _| ws.net_dialog_for_test()).unwrap();
     dialog.update(cx, |d, cx| {
@@ -229,6 +238,135 @@ fn signing_in_to_an_address_without_a_user_opens_the_folder(cx: &mut TestAppCont
         loaded(&format!("sftp://{USER}@127.0.0.1:{port}")),
     );
     assert_eq!(view.update(cx, |v, _| names(v)), ["hello.txt"]);
+}
+
+#[cfg(target_os = "linux")]
+fn type_address(cx: &mut VisualTestContext, address: &str) {
+    cx.dispatch_action(FocusPathBar);
+    cx.run_until_parked();
+    cx.simulate_input(address);
+    cx.simulate_keystrokes("enter");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn typed_sftp_sign_in_can_be_cancelled_and_retried(cx: &mut TestAppContext) {
+    let (root, _root) = temp_dir("typed");
+    std::fs::create_dir(root.join("nested")).unwrap();
+    std::fs::write(root.join("nested/proof.txt"), b"hi").unwrap();
+    let port = serve_sftp(root, 9);
+    let address = format!("sftp://{USER}@127.0.0.1:{port}/nested");
+    let local = Path::new("/local");
+    let fs = FakeFs::new();
+    fs.insert_dir(local, vec![file("original.txt", 1)]);
+    let (ws, cx) = setup_remote(cx, Arc::clone(&fs), "/local");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "local folder listed", loaded("/local"));
+
+    // A previous key for this endpoint (RFC 8032's first Ed25519 public test key).
+    // Neither the failed listing nor a cancelled login may trust the replacement.
+    let previous_key = arke_remote::HostKey {
+        host: format!("[127.0.0.1]:{port}"),
+        algorithm: "ssh-ed25519".into(),
+        key: "AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea".into(),
+        fingerprint: String::new(),
+    };
+    let remotes = view.update(cx, |v, _| Arc::clone(&v.services.remotes));
+    remotes.trust(&previous_key).unwrap();
+
+    type_address(cx, &address);
+    wait(cx, "sign-in opens without a click", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_some()
+    });
+    view.update(cx, |v, _| {
+        assert_eq!(v.current_path(), Some(local));
+        assert!(v.error.is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    wait(cx, "sign-in cancelled", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none()
+    });
+    wait(cx, "local folder watched again", &|_| {
+        fs.watcher_count(local) > 0
+    });
+    fs.add_file(local, "after.txt", 1);
+    fs.emit_changed(local, &["after.txt"]);
+    wait_until(cx, &view, "local change after cancellation", |v| {
+        v.current_path() == Some(local) && names(v).iter().any(|n| n == "after.txt")
+    });
+
+    type_address(cx, &address);
+    wait(cx, "sign-in opens again", &|cx| {
+        ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_some()
+    });
+    let dialog = ws.update(cx, |ws, _| ws.net_dialog_for_test()).unwrap();
+    let url = dialog.update(cx, |d, cx| d.remote_url_for_test(cx).unwrap());
+    assert_eq!(url.to_path(), PathBuf::from(&address));
+    // With the account prefilled, only the password needs typing.
+    cx.simulate_input(PASSWORD);
+    cx.simulate_keystrokes("enter");
+    wait(cx, "changed host key warning", &|cx| {
+        dialog.update(cx, |d, _| d.pending_key_for_test()).is_some()
+    });
+    let (fingerprint, changed) = dialog.update(cx, |d, _| d.pending_key_for_test()).unwrap();
+    assert!(changed && fingerprint.starts_with("SHA256:"));
+    assert!(view.update(cx, |v, _| v.current_path() == Some(local)));
+    dialog.update(cx, crate::net_dialog::NetDialog::submit_for_test);
+    wait_until(cx, &view, "typed remote directory listed", loaded(&address));
+    assert_eq!(view.update(cx, |v, _| names(v)), ["proof.txt"]);
+    assert!(ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none());
+
+    type_address(cx, &format!("{address}/missing"));
+    wait_until(cx, &view, "missing folder error", |v| v.error.is_some());
+    assert!(view.update(cx, |v, _| v.error_action.is_none()));
+    assert!(ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none());
+
+    // A refresh that loses authentication leaves the manual action rather than taking focus.
+    remotes.forget(&url);
+    view.update(cx, |v, cx| v.navigate(url.to_path(), NavKind::Refresh, cx));
+    wait_until(cx, &view, "manual sign-in on refresh", |v| {
+        matches!(v.error_action, Some(crate::explorer::ErrorAction::Login(_)))
+    });
+    assert!(ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn sftp_sign_in_does_not_interrupt_another_pane_or_dialog(cx: &mut TestAppContext) {
+    let (root, _root) = temp_dir("background");
+    let port = serve_sftp(root, 4);
+    let address = PathBuf::from(format!("sftp://{USER}@127.0.0.1:{port}"));
+    let fs = FakeFs::new();
+    fs.insert_dir("/local", vec![file("a.txt", 1)]);
+    let (ws, cx) = setup_remote(cx, fs, "/local");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "local folder listed", loaded("/local"));
+    // The sibling is activated before the listing result can be delivered.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| v.navigate(address.clone(), NavKind::New, cx));
+        ws.update(cx, |ws, cx| ws.split(0, "/local".into(), window, cx));
+    });
+    wait_until(cx, &view, "manual sign-in in background pane", |v| {
+        v.error.is_some() && matches!(v.error_action, Some(crate::explorer::ErrorAction::Login(_)))
+    });
+    assert!(ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none());
+    let other = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert_ne!(view.entity_id(), other.entity_id());
+    wait_until(cx, &other, "sibling listed", loaded("/local"));
+    let original = cx.update(|window, cx| {
+        other.update(cx, |v, cx| v.navigate(address, NavKind::New, cx));
+        ws.update(cx, |ws, cx| {
+            ws.open_net_dialog(NetDialogKind::Map { letters: vec!['Z'] }, None, window, cx);
+            ws.net_dialog_for_test().unwrap()
+        })
+    });
+    wait_until(cx, &other, "manual sign-in behind open dialog", |v| {
+        v.error.is_some() && matches!(v.error_action, Some(crate::explorer::ErrorAction::Login(_)))
+    });
+    assert_eq!(
+        ws.update(cx, |ws, _| ws.net_dialog_for_test().unwrap().entity_id()),
+        original.entity_id()
+    );
 }
 
 /// Plain http with a password is refused until the user allows it for that location: the dialog
@@ -304,6 +442,7 @@ fn unreachable_server_fails_fast_with_retry(cx: &mut TestAppContext) {
         view.update(cx, |v, _| v.error_action.clone()),
         Some(crate::explorer::ErrorAction::Retry(_))
     ));
+    assert!(ws.update(cx, |ws, _| ws.net_dialog_for_test()).is_none());
     // The toast gives the reason only: with the path in front it ran past its four lines.
     if let Some(error) = view.update(cx, |v, _| v.error.clone()) {
         assert!(!error.contains("sftp://"), "{error}");

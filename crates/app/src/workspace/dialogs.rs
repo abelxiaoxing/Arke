@@ -50,6 +50,12 @@ impl Dialogs {
     pub(super) fn prompt(&self) -> Option<Entity<ShellPromptDialog>> {
         self.prompt.as_ref().map(|slot| slot.dialog.clone())
     }
+
+    /// An automatic sign-in must not take focus from a question already on screen.
+    #[cfg(target_os = "linux")]
+    pub(super) const fn is_open(&self) -> bool {
+        self.net.is_some() || self.archive_password.is_some() || self.prompt.is_some()
+    }
 }
 
 /// An open question of the shell, and the thread waiting for its answer.
@@ -217,9 +223,12 @@ impl Workspace {
                     });
                 }
             }
-            NetDialogEvent::RemoteConnected { place, save } => {
-                let url = place.url.clone();
-                if *save {
+            NetDialogEvent::RemoteConnected {
+                place,
+                add_to_sidebar,
+                credentials_not_saved,
+            } => {
+                if *add_to_sidebar {
                     let place = place.clone();
                     SettingsStore::global(cx).update(cx, |s, cx| {
                         s.update(|st| st.save_remote_place(place), cx);
@@ -242,10 +251,26 @@ impl Workspace {
                 // Reopen where sign-in was asked for (that folder, not just the server), or open
                 // the new location in the active tab.
                 let (view, path) = match slot.after {
-                    Some((view, path)) => (view, reopen_path_after_sign_in(path, &place.url)),
-                    None => (self.active_view().clone(), url),
+                    Some((view, path)) => {
+                        #[cfg(target_os = "linux")]
+                        if self.locate(&view).is_none()
+                            || !matches!(&view.read(cx).error_action, Some(crate::explorer::ErrorAction::Login(asked)) if asked == &path)
+                        {
+                            // The original pane was closed or navigated elsewhere during sign-in.
+                            cx.notify();
+                            return;
+                        }
+                        (view, reopen_path_after_sign_in(path, &place.url))
+                    }
+                    None => (self.active_view().clone(), place.url.clone()),
                 };
-                view.update(cx, |v, cx| v.navigate(path, arke_core::NavKind::New, cx));
+                view.update(cx, |v, cx| {
+                    v.navigate(path, arke_core::NavKind::New, cx);
+                    if cfg!(target_os = "linux") && *credentials_not_saved {
+                        v.notice.text = Some(rust_i18n::t!("net.keyring_not_saved").into_owned());
+                        cx.notify();
+                    }
+                });
             }
         }
         cx.notify();

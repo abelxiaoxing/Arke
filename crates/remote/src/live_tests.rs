@@ -69,7 +69,12 @@ fn browses_and_changes_a_real_sftp_server() {
         hub.sign_in(&url, Some("wrong".into()), false),
         Err(RemoteError::LoginFailed)
     ));
-    hub.sign_in(&url, Some(PASSWORD.into()), false).unwrap();
+    // The test has no persistent store. Failing to remember must not fail sign-in or reconnect.
+    assert!(
+        hub.sign_in(&url, Some(PASSWORD.into()), true)
+            .unwrap()
+            .save_failed
+    );
 
     let mut names: Vec<(String, EntryKind)> = hub
         .list(&url)

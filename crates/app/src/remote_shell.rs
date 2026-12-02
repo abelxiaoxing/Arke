@@ -583,9 +583,8 @@ impl arke_remote::dav::Transport for NoHttp {
     }
 }
 
-/// The app's remote hub: host keys in `%APPDATA%\Arke\known_hosts`, downloads
-/// under `%TEMP%\Arke\remote`, passwords in Credential Manager. Applies the saved locations' key
-/// files. Touches no network.
+/// The app's remote hub: trusted host keys, a download cache, and the system credential store.
+/// Applies the saved locations' key files without contacting their servers.
 pub(crate) fn start(
     store: &gpui::Entity<crate::settings::SettingsStore>,
     cx: &gpui::App,
