@@ -1,5 +1,4 @@
-//! The notification area icon of the resident Arke (Windows: `platform/src/windows/tray.rs`): what
-//! it can ask of Arke ([`TrayCommand`]) and the calls that show it and keep its menu current.
+//! The resident icon and the commands its host sends to the UI thread.
 
 pub(crate) use arke_platform::tray::TrayCommand;
 
@@ -26,3 +25,8 @@ fn labels(update: Option<&str>) -> super::windows::tray::Labels {
         update: update.map(|version| t!("tray.update", version = version).into_owned()),
     }
 }
+
+#[cfg(target_os = "linux")]
+pub(crate) use super::linux::tray::{
+    host_changes, hosted, install, language_changed, remove, set_takeover, set_update, set_visible,
+};

@@ -464,6 +464,8 @@ pub(crate) mod tests {
 
     /// A file the decoder hangs on: given up after the timeout, its host ended, and the next file
     /// gets a new host.
+    // Tells that a host is gone by its process handle, as Windows' does.
+    #[cfg(windows)]
     #[test]
     fn a_hung_decoder_is_ended_and_the_next_file_still_works() {
         let _serial = SERIAL.lock();
@@ -519,6 +521,8 @@ pub(crate) mod tests {
     }
 
     /// The host exits when idle; the next request starts another without losing the answer.
+    /// Tells that it exited by its process handle, as Windows' does.
+    #[cfg(windows)]
     #[test]
     fn an_idle_host_exits_and_comes_back() {
         let _serial = SERIAL.lock();
@@ -559,6 +563,8 @@ pub(crate) mod tests {
     }
 
     /// The host is in Arke's job, so it ends with Arke even when stuck in a decoder.
+    // A host is put in Windows' job object to end with Arke; Linux has none.
+    #[cfg(windows)]
     #[test]
     fn the_host_ends_with_arke() {
         let _serial = SERIAL.lock();

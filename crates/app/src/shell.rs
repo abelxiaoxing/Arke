@@ -88,6 +88,25 @@ pub(crate) enum ShellError {
     /// Not available on this shell (default trait implementations).
     #[error("{}", t!("undo.unsupported"))]
     Unsupported,
+    /// Not available on this system yet (Linux: what is the Windows shell's own, until Arke has
+    /// its own).
+    #[error("{}", t!("error.not_supported"))]
+    #[cfg(target_os = "linux")]
+    NotOnThisSystem,
+    /// No application is set as the default for the file's type (Linux).
+    #[error("{}", t!("error.no_default_app"))]
+    #[cfg(target_os = "linux")]
+    NoDefaultApp,
+    /// The default application of a file, or a terminal, couldn't start (Linux); `error` says
+    /// why, in the desktop's words.
+    #[error("{}", t!("error.cant_open_with", app = .app, error = .error))]
+    #[cfg(target_os = "linux")]
+    OpenWith {
+        /// What was to start.
+        app: String,
+        /// Why it didn't.
+        error: String,
+    },
     /// A required environment variable (named) is not set.
     #[error("{0}")]
     MissingEnv(&'static str),
@@ -758,6 +777,11 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = progress;
         self.file_op_undoable(op, owner)
     }
+    /// Whether this shell verifies copies inside its transfer engine when verification is enabled.
+    fn verifies_copies(&self) -> bool {
+        false
+    }
+
     /// Runs a copy or move whose name conflicts Arke has settled with the user (`explorer/conflicts.rs`): every
     /// item lands where `op` says, nothing asks, and a target taken by anything the user didn't choose to replace
     /// is refused and reported (`FailReason::NameTaken`), never written over. Otherwise as `file_op_tracked`.
@@ -979,6 +1003,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// session closes it. Never waits (the process starts on a thread of its own), so the UI
     /// thread may call it. `max` is the largest frame worth making, in device pixels. `None`:
     /// videos can't be played here, and Quick Look shows the poster frame.
+    #[cfg(windows)]
     fn open_video(&self, path: &Path, max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
         let _ = (path, max);
         None
@@ -1008,6 +1033,12 @@ pub(crate) trait Shell: Send + Sync + 'static {
         background: bool,
         extended: bool,
     ) -> Result<ShellMenu, ShellError>;
+    /// The programs that open `path`, for the menu's "open with" rows and its `OpenWith`
+    /// commands: `None` where the shell has none (the apps the user added are listed then);
+    /// Linux lists the desktop's applications for the file's type. UI thread (a right click).
+    fn open_with_apps(&self, _path: Option<&Path>) -> Option<Vec<crate::explorer::OpenWithApp>> {
+        None
+    }
     /// Whether "More options" can be prefetched when the context menu opens. Only possible out of process;
     /// otherwise it is read when the user opens it.
     fn shell_menu_prefetch(&self) -> bool {

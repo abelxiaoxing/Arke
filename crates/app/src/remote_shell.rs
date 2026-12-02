@@ -66,14 +66,8 @@ impl Sink<'_> {
 }
 
 /// Name free in `taken` (lowercase names), Explorer style: `a (2).txt`, `folder (2)`.
-pub(crate) fn free_name(name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
-    let exists = |n: &str| taken.contains(n);
-    match name.rsplit_once('.') {
-        Some((stem, ext)) if !is_dir && !stem.is_empty() => {
-            arke_core::path::unique_file_name(stem, ext, exists)
-        }
-        _ => arke_core::path::unique_name(name, exists),
-    }
+fn free_name(name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
+    arke_core::path::unique_item_name(name, is_dir, |n| taken.contains(&n.to_lowercase()))
 }
 
 /// Local size of a file or folder tree (links are not followed into).
@@ -1265,6 +1259,11 @@ impl Shell for RemoteShell {
         }
         self.inner.media_details(path)
     }
+    fn verifies_copies(&self) -> bool {
+        self.inner.verifies_copies()
+    }
+
+    #[cfg(windows)]
     fn open_video(&self, path: &Path, max: (u32, u32)) -> Option<crate::video_host::VideoSession> {
         if remote(path).is_some() {
             return None;
@@ -1751,12 +1750,15 @@ mod tests {
     }
 
     /// Sets all of a file's times to `when`.
+    #[cfg(windows)]
     fn age(path: &Path, when: SystemTime) {
         crate::platform::sys::set_file_times(path, when).unwrap();
     }
 
     /// At start, old staging folders and old downloads go; recent ones, a download open in a
-    /// program and folders Arke doesn't make stay (#529).
+    /// program and folders Arke doesn't make stay (#529). Ages files by setting their times,
+    /// which only the Windows shell does.
+    #[cfg(windows)]
     #[test]
     fn old_copies_are_pruned_and_recent_or_open_ones_kept() {
         let dir = tempfile::Builder::new()

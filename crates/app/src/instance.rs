@@ -25,8 +25,11 @@ pub(crate) const SERVER_ACK_TIMEOUT: Duration = Duration::from_millis(2000);
 pub(crate) const CLIENT_TIMEOUT: Duration = Duration::from_millis(3000);
 
 // The transport, the system's own (Windows: a named pipe, `platform/windows/pipe.rs`).
+/// The program another Arke runs, for the uninstaller to tell copies apart.
+#[cfg(windows)]
+pub(crate) use crate::platform::sys::process_exe;
 pub(crate) use crate::platform::sys::{
-    Listener, ask, listen, process_exe, quit_resident_of, resident_exists, send, serve,
+    Listener, ask, listen, quit_resident_of, resident_exists, send, serve,
 };
 
 /// `arke.exe --new-window [path]`: a window of its own even in single window mode.

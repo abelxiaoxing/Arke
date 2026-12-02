@@ -37,3 +37,37 @@ pub(crate) fn get_resumed_via(
 ) -> Result<(), HttpError> {
     super::windows::http::get_resumed_via(&user_agent(), url, file, progress, proxy)
 }
+
+// Linux: no HTTPS client of Arke's yet. The system's certificate store and proxy settings have
+// no stack here that a Rust program can call as WinHTTP's, so until Arke has a client (with the
+// system's certificates), update checks say that they can't be made.
+
+#[cfg(target_os = "linux")]
+fn no_client(url: &str) -> HttpError {
+    log::info!("update check skipped, no HTTPS client on Linux yet: {url}");
+    HttpError::System("no HTTPS client on this system yet".into())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn get_text(url: &str, _headers: &[&str]) -> Result<String, HttpError> {
+    Err(no_client(url))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn get_text_via(
+    url: &str,
+    _headers: &[&str],
+    _proxy: Option<&str>,
+) -> Result<String, HttpError> {
+    Err(no_client(url))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn get_resumed_via(
+    url: &str,
+    _file: &mut std::fs::File,
+    _progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    _proxy: Option<&str>,
+) -> Result<(), HttpError> {
+    Err(no_client(url))
+}
