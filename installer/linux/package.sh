@@ -12,9 +12,9 @@
 # fontconfig and the fonts stay the desktop's.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-epoch=$(git -c safe.directory='*' log -1 --format=%ct HEAD 2>/dev/null || echo 0)
+epoch=${SOURCE_DATE_EPOCH:-$(git -c safe.directory="$PWD" log -1 --format=%ct HEAD)}
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-commit=$(git -c safe.directory='*' rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
+commit=${ARKE_COMMIT:-$(git -c safe.directory="$PWD" rev-parse --short=8 HEAD)}
 name="arke-$version-$commit-linux-x86_64"
 staging="dist/$name"
 [ -d "$staging" ] || { echo "no $staging: run installer/linux/build.sh first" >&2; exit 1; }
@@ -93,10 +93,16 @@ if command -v mksquashfs >/dev/null; then
     sed -i "s/@@VERSION@@/$version/; s/@@DATE@@/$date/" "$appdir/usr/share/metainfo/arke.appdata.xml"
     cp crates/app/assets/brand/arke-32.png "$appdir/usr/share/icons/hicolor/32x32/apps/arke.png"
     cp crates/app/assets/brand/arke-96.png "$appdir/usr/share/icons/hicolor/96x96/apps/arke.png"
-    # The libraries Arke links that a desktop may lack, from the build machine (same baseline).
-    for lib in $(ldd "$staging/bin/arke" | awk '{print $3}' | grep -E 'libxkbcommon|libxcb|libbsd|libmd|libXau|libXdmcp'); do
-        cp -L "$lib" "$appdir/usr/lib/"
-    done
+    # Bundle the baseline's client libraries together with their own redistribution notices.
+    # A non-Debian local build uses the host's libraries, like the tarball.
+    if command -v dpkg-query >/dev/null; then
+        while IFS= read -r lib; do
+            owner=$(dpkg-query -S -- "$(readlink -f "$lib")")
+            package=${owner%%:*}
+            install -Dm644 "/usr/share/doc/$package/copyright" "$appdir/usr/share/doc/$package/copyright"
+            cp -L "$lib" "$appdir/usr/lib/"
+        done < <(ldd "$staging/bin/arke" | awk '$3 ~ /\/lib(xkbcommon|xcb|bsd|md|Xau|Xdmcp)/ {print $3}')
+    fi
     appimage="dist/arke-$version-$commit-x86_64.AppImage"
     ARCH=x86_64 "$tool" --appimage-extract-and-run --runtime-file "$runtime" --no-appstream "$appdir" "$appimage"
     (cd dist && sha256sum "$(basename "$appimage")" > "$(basename "$appimage").sha256")

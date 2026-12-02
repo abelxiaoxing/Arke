@@ -24,24 +24,29 @@ for arg in "$@"; do
     esac
 done
 
+# A linked worktree's .git file points outside the Docker bind mount. Resolve the revision
+# where the checkout lives, then use the same revision and timestamp for every artifact.
+export ARKE_COMMIT=${ARKE_COMMIT:-$(git -c safe.directory="$PWD" rev-parse --short=8 HEAD)}
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -c safe.directory="$PWD" log -1 --format=%ct HEAD)}
+[[ -n $ARKE_COMMIT && -n $SOURCE_DATE_EPOCH ]] || { echo 'build from a Git checkout with a known revision and timestamp' >&2; exit 1; }
+
 if [ "$local_build" = 0 ]; then
     image=arke-linux-build
     docker build -q -t "$image" -f installer/linux/Dockerfile installer/linux >/dev/null
-    exec docker run --rm -v "$PWD:/src" -v arke-linux-target:/target -w /src "$image" \
+    exec docker run --rm -v "$PWD:/src" -v arke-linux-target:/target -w /src \
+        -e ARKE_COMMIT -e SOURCE_DATE_EPOCH "$image" \
         bash installer/linux/build.sh --local
 fi
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-# `safe.directory`: in Docker the checkout belongs to another user than the one building.
-commit=$(git -c safe.directory='*' rev-parse --short=8 HEAD 2>/dev/null || echo unknown)
-name="arke-$version-$commit-linux-x86_64"
+name="arke-$version-$ARKE_COMMIT-linux-x86_64"
 target=x86_64-unknown-linux-gnu
 
 # The build info `crates/app/build.rs` embeds: a development build of this commit. No update
 # checks (`ARKE_RELEASES_REPO` stays empty): the Windows updater has no Linux counterpart yet.
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/target}
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=x86-64"
-export ARKE_VERSION="$version" ARKE_CHANNEL=dev ARKE_COMMIT="$commit"
+export ARKE_VERSION="$version" ARKE_CHANNEL=dev
 echo "building $name"
 cargo build --locked --release -p arke-app --bin arke --target "$target"
 exe="$CARGO_TARGET_DIR/$target/release/arke"
@@ -58,8 +63,7 @@ cp crates/app/assets/brand/arke-96.png "$staging/share/icons/hicolor/96x96/apps/
 cp installer/linux/arke.desktop "$staging/share/applications/"
 
 # The same bytes whoever builds: sorted, with no names or times of the builder's.
-epoch=$(git -c safe.directory='*' log -1 --format=%ct HEAD 2>/dev/null || echo 0)
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" \
+tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
     -czf "$dist/$name.tar.gz" -C "$dist" "$name"
 (cd "$dist" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 
