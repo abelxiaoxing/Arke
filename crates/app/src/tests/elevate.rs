@@ -1,12 +1,14 @@
-//! GPUI tests: "Continue as administrator" after an operation was refused for lack of permission
-//! (#586). The fake shell stands in for the system's permission prompt and the copy engine run
-//! as administrator; the platform layer's own part is tested in `windows/fileops.rs`.
+//! GPUI tests for shells that offer "Continue as administrator" after a permission failure
+//! (#586). The fake shell exercises the UI and operation center without an OS permission
+//! prompt. Linux's native shell handles its polkit/sudo retry within the operation instead.
 
 use super::*;
 use crate::explorer::Choice;
 use crate::explorer::ErrorAction;
 use crate::op_center::{JobState, OpCenter};
 use crate::shell::{Landing, Placed, SettledOp};
+
+const PROTECTED: &str = if cfg!(windows) { r"C:\pf" } else { "/pf" };
 
 fn elevated(shell: &FakeShell) -> Vec<SettledOp> {
     shell.elevated.lock().clone()
@@ -19,18 +21,18 @@ fn elevated(shell: &FakeShell) -> Vec<SettledOp> {
 #[gpui::test]
 fn access_denied_offers_to_continue_as_administrator(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    let dir_path = Path::new(r"C:\pf");
+    let dir_path = Path::new(PROTECTED);
     fs.insert_dir(dir_path, vec![file("free.txt", 1), file("locked.dll", 1)]);
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
     shell.elevation.store(true, Ordering::Relaxed);
-    let locked = PathBuf::from(r"C:\pf\locked.dll");
+    let locked = dir_path.join("locked.dll");
     shell
         .fail_delete
         .lock()
         .push((locked.clone(), FailReason::AccessDenied, Vec::new()));
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\pf");
-    wait_until(cx, &view, "load", loaded(r"C:\pf"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), PROTECTED);
+    wait_until(cx, &view, "load", loaded(PROTECTED));
     wait_watcher(&fs, dir_path);
 
     cx.simulate_keystrokes("ctrl-a delete");
@@ -116,14 +118,14 @@ fn access_denied_offers_to_continue_as_administrator(cx: &mut TestAppContext) {
 #[gpui::test]
 fn other_failures_offer_no_administrator(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    let dir_path = Path::new(r"C:\pf");
+    let dir_path = Path::new(PROTECTED);
     fs.insert_dir(dir_path, vec![file("busy.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
     shell.elevation.store(true, Ordering::Relaxed);
-    let busy = PathBuf::from(r"C:\pf\busy.txt");
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\pf");
-    wait_until(cx, &view, "load", loaded(r"C:\pf"));
+    let busy = dir_path.join("busy.txt");
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), PROTECTED);
+    wait_until(cx, &view, "load", loaded(PROTECTED));
     let retry = FileOp::Delete {
         paths: vec![busy.clone()],
         recycle: true,
@@ -171,20 +173,20 @@ fn other_failures_offer_no_administrator(cx: &mut TestAppContext) {
 fn name_conflicts_are_settled_before_running_as_administrator(cx: &mut TestAppContext) {
     let at = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000));
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\src", vec![file("a.txt", 1), file("b.txt", 1)]);
+    let src = if cfg!(windows) { r"C:\src" } else { "/src" };
+    fs.insert_dir(src, vec![file("a.txt", 1), file("b.txt", 1)]);
+    let taken = if cfg!(windows) { "A.txt" } else { "a.txt" };
     fs.insert_dir(
-        r"C:\pf",
-        vec![Entry::new("A.txt", EntryKind::File, 7, at, 0)],
+        PROTECTED,
+        vec![Entry::new(taken, EntryKind::File, 7, at, 0)],
     );
     let shell = Arc::new(FakeShell::default());
     shell.elevation.store(true, Ordering::Relaxed);
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\src");
-    wait_until(cx, &view, "load", loaded(r"C:\src"));
-    let (a, b) = (
-        PathBuf::from(r"C:\src\a.txt"),
-        PathBuf::from(r"C:\src\b.txt"),
-    );
-    let pf = PathBuf::from(r"C:\pf");
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), src);
+    wait_until(cx, &view, "load", loaded(src));
+    let src = Path::new(src);
+    let (a, b) = (src.join("a.txt"), src.join("b.txt"));
+    let pf = PathBuf::from(PROTECTED);
     let op = FileOp::Copy {
         sources: vec![a.clone(), b.clone()],
         dest: pf.clone(),
@@ -279,20 +281,20 @@ fn name_conflicts_are_settled_before_running_as_administrator(cx: &mut TestAppCo
 fn a_failure_summary_offers_the_full_list(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
     let fs = FakeFs::new();
-    let dir_path = Path::new(r"C:\many");
+    let many = if cfg!(windows) { r"C:\many" } else { "/many" };
+    let dir_path = Path::new(many);
     let names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"];
     fs.insert_dir(dir_path, names.iter().map(|n| file(n, 1)).collect());
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
     for name in names {
-        shell.fail_delete.lock().push((
-            PathBuf::from(format!(r"C:\many\{name}")),
-            FailReason::InUse,
-            Vec::new(),
-        ));
+        shell
+            .fail_delete
+            .lock()
+            .push((dir_path.join(name), FailReason::InUse, Vec::new()));
     }
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\many");
-    wait_until(cx, &view, "load", loaded(r"C:\many"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), many);
+    wait_until(cx, &view, "load", loaded(many));
     wait_watcher(&fs, dir_path);
 
     cx.simulate_keystrokes("ctrl-a delete");

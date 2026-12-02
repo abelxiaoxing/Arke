@@ -111,15 +111,8 @@ mod tests {
     use super::*;
     use crate::shell::ItemFailure;
 
-    fn failure(path: &str, reason: FailReason) -> ItemFailure {
-        ItemFailure::new(PathBuf::from(path), reason, String::new())
-    }
-
-    fn copy(sources: &[&str], dest: &str) -> FileOp {
-        FileOp::Copy {
-            sources: sources.iter().map(PathBuf::from).collect(),
-            dest: PathBuf::from(dest),
-        }
+    fn failure(path: impl Into<PathBuf>, reason: FailReason) -> ItemFailure {
+        ItemFailure::new(path.into(), reason, String::new())
     }
 
     /// Only items refused for lack of permission run again as administrator: a copy keeps the
@@ -128,32 +121,38 @@ mod tests {
     /// aren't offered: permission doesn't fix them.
     #[test]
     fn only_access_denied_is_offered_to_run_as_administrator() {
-        let op = copy(
-            &[r"C:\s\a.txt", r"C:\s\b", r"C:\s\c.txt"],
-            r"C:\Program Files\X",
-        );
+        let root = Path::new(if cfg!(windows) { r"C:\" } else { "/" });
+        let src = root.join("s");
+        let dest = root.join("Program Files").join("X");
+        let [a, b, c] = ["a.txt", "b", "c.txt"].map(|name| src.join(name));
+        let copy = |sources| FileOp::Copy {
+            sources,
+            dest: dest.clone(),
+        };
+        let op = copy(vec![a.clone(), b.clone(), c.clone()]);
         let error = ShellError::Items {
             failed: vec![
-                failure(r"C:\s\a.txt", FailReason::AccessDenied),
-                failure(r"C:\Program Files\X\b\inner.dll", FailReason::AccessDenied),
-                failure(r"C:\s\c.txt", FailReason::InUse),
+                failure(&a, FailReason::AccessDenied),
+                failure(dest.join("b").join("inner.dll"), FailReason::AccessDenied),
+                failure(&c, FailReason::InUse),
             ],
         };
-        assert_eq!(
-            elevation_of(&op, &error),
-            Some(copy(&[r"C:\s\a.txt", r"C:\s\b"], r"C:\Program Files\X"))
-        );
+        assert_eq!(elevation_of(&op, &error), Some(copy(vec![a, b])));
+        let cache = root.join(".cache");
         let delete = FileOp::Delete {
-            paths: vec![PathBuf::from(r"C:\.cache"), PathBuf::from(r"C:\other")],
+            paths: vec![cache.clone(), root.join("other")],
             recycle: true,
         };
         let denied = ShellError::Items {
-            failed: vec![failure(r"C:\.cache\x\y.bin", FailReason::AccessDenied)],
+            failed: vec![failure(
+                cache.join("x").join("y.bin"),
+                FailReason::AccessDenied,
+            )],
         };
         assert_eq!(
             elevation_of(&delete, &denied),
             Some(FileOp::Delete {
-                paths: vec![PathBuf::from(r"C:\.cache")],
+                paths: vec![cache.clone()],
                 recycle: true,
             })
         );
@@ -167,13 +166,13 @@ mod tests {
             FailReason::Other,
         ] {
             let error = ShellError::Items {
-                failed: vec![failure(r"C:\.cache", reason)],
+                failed: vec![failure(&cache, reason)],
             };
             assert_eq!(elevation_of(&delete, &error), None, "{reason:?}");
         }
         // Refused as a whole, before any item: the whole operation.
         let new_folder = FileOp::NewFolder {
-            parent: PathBuf::from(r"C:\"),
+            parent: root.to_path_buf(),
             name: "New folder".into(),
         };
         let refused = ShellError::Io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
@@ -186,11 +185,11 @@ mod tests {
         assert_eq!(elevation_of(&new_folder, &ShellError::Unsupported), None);
         // Reported by name alone.
         let by_name = ShellError::Items {
-            failed: vec![failure("C.TXT", FailReason::AccessDenied)],
+            failed: vec![failure(
+                if cfg!(windows) { "C.TXT" } else { "c.txt" },
+                FailReason::AccessDenied,
+            )],
         };
-        assert_eq!(
-            elevation_of(&op, &by_name),
-            Some(copy(&[r"C:\s\c.txt"], r"C:\Program Files\X"))
-        );
+        assert_eq!(elevation_of(&op, &by_name), Some(copy(vec![c])));
     }
 }

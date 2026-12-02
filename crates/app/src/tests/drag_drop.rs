@@ -689,13 +689,17 @@ fn a_no_op_drop_leaves_no_drag_card_behind(cx: &mut TestAppContext) {
 }
 
 /// The folder tree of #596: a file three levels down, with one folder per level.
-fn nested_folders() -> Arc<FakeFs> {
+fn nested_folders() -> (Arc<FakeFs>, PathBuf, PathBuf) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\r", vec![dir("1")]);
-    fs.insert_dir(r"C:\r\1", vec![dir("2")]);
-    fs.insert_dir(r"C:\r\1\2", vec![dir("3")]);
-    fs.insert_dir(r"C:\r\1\2\3", vec![file("file", 1)]);
-    fs
+    let root = Path::new(if cfg!(windows) { r"C:\r" } else { "/r" });
+    let one = root.join("1");
+    let into = one.join("2");
+    let from = into.join("3");
+    fs.insert_dir(root, vec![dir("1")]);
+    fs.insert_dir(one, vec![dir("2")]);
+    fs.insert_dir(&into, vec![dir("3")]);
+    fs.insert_dir(&from, vec![file("file", 1)]);
+    (fs, from, into)
 }
 
 /// Picks up the list's first row (the drag starts once the pointer has moved a little).
@@ -732,17 +736,19 @@ fn drop_on_blank_area(view: &Entity<Explorer>, cx: &mut VisualTestContext) {
 fn a_drop_into_a_folder_the_path_bar_opened_takes_the_dragged_file(cx: &mut TestAppContext) {
     use gpui::{point, px};
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, nested_folders(), Arc::clone(&shell), r"C:\r\1\2\3");
+    let (fs, from, into) = nested_folders();
+    let start = from.to_str().unwrap();
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), start);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\r\1\2\3"));
+    wait_until(cx, &view, "load", loaded(start));
     cx.run_until_parked();
     pick_up_first_row(&view, cx);
 
-    // Held on the path bar's "2": the list opens C:\r\1\2.
+    // Held on the path bar's "2": the list opens the parent.
     cx.update(|window, cx| {
         crate::spring::hover_at(
             "crumb-2".into(),
-            crate::spring::Action::Open(PathBuf::from(r"C:\r\1\2")),
+            crate::spring::Action::Open(into.clone()),
             crate::spring::Target::Explorer(view.downgrade()),
             true,
             point(px(10.), px(10.)),
@@ -752,7 +758,12 @@ fn a_drop_into_a_folder_the_path_bar_opened_takes_the_dragged_file(cx: &mut Test
     });
     cx.executor().advance_clock(crate::spring::DELAY);
     cx.run_until_parked();
-    wait_until(cx, &view, "the spring-loaded folder", loaded(r"C:\r\1\2"));
+    wait_until(
+        cx,
+        &view,
+        "the spring-loaded folder",
+        loaded(into.to_str().unwrap()),
+    );
     cx.run_until_parked();
 
     drop_on_blank_area(&view, cx);
@@ -760,8 +771,8 @@ fn a_drop_into_a_folder_the_path_bar_opened_takes_the_dragged_file(cx: &mut Test
     assert_eq!(
         shell.ops(),
         [FileOp::Move {
-            sources: vec![PathBuf::from(r"C:\r\1\2\3\file")],
-            dest: PathBuf::from(r"C:\r\1\2"),
+            sources: vec![from.join("file")],
+            dest: into,
         }],
         "the file picked up moves, not the folder now at its place in the list"
     );
@@ -778,12 +789,14 @@ fn a_drop_into_a_folder_the_path_bar_opened_takes_the_dragged_file(cx: &mut Test
 #[gpui::test]
 fn a_drop_into_a_folder_a_tab_shows_takes_the_dragged_file(cx: &mut TestAppContext) {
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, nested_folders(), Arc::clone(&shell), r"C:\r\1\2\3");
+    let (fs, from, into) = nested_folders();
+    let start = from.to_str().unwrap();
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), start);
     let first = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &first, "load", loaded(r"C:\r\1\2\3"));
+    wait_until(cx, &first, "load", loaded(start));
     first.update(cx, |_, cx| {
         cx.emit(ExplorerEvent::OpenInNewTab {
-            path: PathBuf::from(r"C:\r\1\2"),
+            path: into.clone(),
             activate: false,
         });
     });
@@ -799,7 +812,12 @@ fn a_drop_into_a_folder_a_tab_shows_takes_the_dragged_file(cx: &mut TestAppConte
         "the drag switched tabs"
     );
     let second = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &second, "the second tab", loaded(r"C:\r\1\2"));
+    wait_until(
+        cx,
+        &second,
+        "the second tab",
+        loaded(into.to_str().unwrap()),
+    );
     cx.run_until_parked();
 
     drop_on_blank_area(&second, cx);
@@ -807,8 +825,8 @@ fn a_drop_into_a_folder_a_tab_shows_takes_the_dragged_file(cx: &mut TestAppConte
     assert_eq!(
         shell.ops(),
         [FileOp::Move {
-            sources: vec![PathBuf::from(r"C:\r\1\2\3\file")],
-            dest: PathBuf::from(r"C:\r\1\2"),
+            sources: vec![from.join("file")],
+            dest: into,
         }]
     );
 }

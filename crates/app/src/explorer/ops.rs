@@ -2954,13 +2954,13 @@ mod tests {
         use arke_core::failure::FailReason;
         let hashed = |i: usize| {
             failure(
-                &format!(r"C:\u\.cache\models\{i:04}a1b2c3d4e5f60718.bin"),
+                &format!("u/.cache/models/{i:04}a1b2c3d4e5f60718.bin"),
                 FailReason::AccessDenied,
             )
         };
         let mut failed: Vec<_> = (0..40).map(hashed).collect();
-        failed.push(failure(r"C:\u\.cache\x.txt", FailReason::InUse));
-        let roots = [PathBuf::from(r"C:\u\.cache"), PathBuf::from(r"C:\u\other")];
+        failed.push(failure("u/.cache/x.txt", FailReason::InUse));
+        let roots = [PathBuf::from("u/.cache"), PathBuf::from("u/other")];
         let summary = failures_summary(&failed, &roots);
         assert_eq!(summary.count, 41);
         assert_eq!(summary.reason, FailReason::AccessDenied);
@@ -3004,21 +3004,21 @@ mod tests {
             assert!(!is_internal_name(plain), "{plain}");
         }
         let failed = [
-            failure(r"C:\t\$R1A2B3C.txt", FailReason::InUse),
-            failure(r"C:\t\a.txt", FailReason::AccessDenied),
-            failure(r"C:\t\b.txt", FailReason::AccessDenied),
-            failure(r"C:\t\a.txt", FailReason::AccessDenied),
-            failure(r"C:\t\c.txt", FailReason::InUse),
-            failure(r"C:\t\d.txt", FailReason::Gone),
-            failure(r"C:\t\e.txt", FailReason::Gone),
+            failure("t/$R1A2B3C.txt", FailReason::InUse),
+            failure("t/a.txt", FailReason::AccessDenied),
+            failure("t/b.txt", FailReason::AccessDenied),
+            failure("t/a.txt", FailReason::AccessDenied),
+            failure("t/c.txt", FailReason::InUse),
+            failure("t/d.txt", FailReason::Gone),
+            failure("t/e.txt", FailReason::Gone),
         ];
         let summary = failures_summary(&failed, &[]);
         assert_eq!(summary.count, 7);
         // Three denied, two in use, two gone.
         assert_eq!(summary.reason, FailReason::AccessDenied);
         let tie = [
-            failure(r"C:\t\p.txt", FailReason::InUse),
-            failure(r"C:\t\q.txt", FailReason::Gone),
+            failure("t/p.txt", FailReason::InUse),
+            failure("t/q.txt", FailReason::Gone),
         ];
         assert_eq!(failures_summary(&tie, &[]).reason, FailReason::InUse);
         assert_eq!(summary.names, ["a.txt", "b.txt", "c.txt"]);

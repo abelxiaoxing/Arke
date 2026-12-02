@@ -4,6 +4,8 @@
 
 use super::*;
 
+const DIR: &str = if cfg!(windows) { r"C:\d" } else { "/d" };
+
 /// Releases `key`, which `simulate_keystrokes` (a press only) doesn't send.
 pub(super) fn release(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).unwrap();
@@ -19,12 +21,12 @@ pub(super) fn release(cx: &mut VisualTestContext, key: &'static str) {
 /// A folder of `a.txt` and `b.txt`, the cursor on `a.txt`.
 fn folder(cx: &mut TestAppContext) -> (Entity<Explorer>, Arc<FakeShell>, &mut VisualTestContext) {
     let fs = FakeFs::new();
-    let dir_path = Path::new(r"C:\d");
+    let dir_path = Path::new(DIR);
     fs.insert_dir(dir_path, vec![file("a.txt", 1), file("b.txt", 1)]);
     let shell = Arc::new(FakeShell::default());
     apply_to_fake_fs(&fs, &shell);
-    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), r"C:\d");
-    wait_until(cx, &view, "load", loaded(r"C:\d"));
+    let (view, cx) = setup(cx, Arc::clone(&fs), Arc::clone(&shell), DIR);
+    wait_until(cx, &view, "load", loaded(DIR));
     wait_watcher(&fs, dir_path);
     (view, shell, cx)
 }
@@ -39,7 +41,7 @@ fn quick_look_open(view: &Entity<Explorer>, cx: &mut VisualTestContext) -> bool 
 
 fn purged_a() -> [FileOp; 1] {
     [FileOp::Delete {
-        paths: vec![PathBuf::from(r"C:\d\a.txt")],
+        paths: vec![Path::new(DIR).join("a.txt")],
         recycle: false,
     }]
 }

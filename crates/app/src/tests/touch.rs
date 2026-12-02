@@ -8,6 +8,8 @@ use gpui::{
 
 use super::*;
 
+const TOUCH_DIR: &str = if cfg!(windows) { r"C:\t" } else { "/t" };
+
 fn touch(cx: &mut VisualTestContext, id: u64, phase: TouchPhase, at: Point<Pixels>) {
     cx.simulate_event(TouchEvent {
         id: TouchId(id),
@@ -85,11 +87,12 @@ fn a_finger_drag_scrolls_the_list_and_draws_no_marquee(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_tap_selects_and_a_double_tap_opens(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\t", vec![dir("sub"), file("a.txt", 1)]);
-    fs.insert_dir(r"C:\t\sub", vec![file("inside.txt", 1)]);
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
+    let sub = Path::new(TOUCH_DIR).join("sub");
+    fs.insert_dir(TOUCH_DIR, vec![dir("sub"), file("a.txt", 1)]);
+    fs.insert_dir(&sub, vec![file("inside.txt", 1)]);
+    let (ws, cx) = setup_workspace(cx, fs, TOUCH_DIR);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    wait_until(cx, &view, "load", loaded(TOUCH_DIR));
     cx.run_until_parked();
     let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
     let on_a = point(bounds.left() + px(60.), bounds.top() + row * 1.5);
@@ -102,18 +105,19 @@ fn a_tap_selects_and_a_double_tap_opens(cx: &mut TestAppContext) {
         touch(cx, id, TouchPhase::Started, on_sub);
         touch(cx, id, TouchPhase::Ended, on_sub);
     }
-    wait_until(cx, &view, "sub opened", loaded(r"C:\t\sub"));
+    wait_until(cx, &view, "sub opened", loaded(sub.to_str().unwrap()));
 }
 
 #[gpui::test]
 fn holding_then_dragging_moves_files(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\t", vec![dir("sub"), file("a.txt", 1)]);
-    fs.insert_dir(r"C:\t\sub", vec![]);
+    let sub = Path::new(TOUCH_DIR).join("sub");
+    fs.insert_dir(TOUCH_DIR, vec![dir("sub"), file("a.txt", 1)]);
+    fs.insert_dir(&sub, vec![]);
     let shell = Arc::new(FakeShell::default());
-    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\t");
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), TOUCH_DIR);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    wait_until(cx, &view, "load", loaded(TOUCH_DIR));
     cx.run_until_parked();
     let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
     let on_a = point(bounds.left() + px(60.), bounds.top() + row * 1.5);
@@ -139,8 +143,8 @@ fn holding_then_dragging_moves_files(cx: &mut TestAppContext) {
     assert_eq!(
         shell.ops(),
         [FileOp::Move {
-            sources: vec![PathBuf::from(r"C:\t\a.txt")],
-            dest: PathBuf::from(r"C:\t\sub"),
+            sources: vec![Path::new(TOUCH_DIR).join("a.txt")],
+            dest: sub,
         }]
     );
     cx.update(|_, cx| {
