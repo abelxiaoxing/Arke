@@ -31,10 +31,11 @@
 //!
 //! Background threads only.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -989,13 +990,13 @@ impl Below {
         let mut removed: HashSet<String> = HashSet::new();
         for (path, (seen, _)) in &overlay.added {
             if let Some(rel) = rel_components(path, dir).filter(|r| !r.is_empty()) {
-                let rel = rel.join("\\");
-                added.insert(rel.to_lowercase(), (rel, *seen));
+                let rel = rel.join(MAIN_SEPARATOR_STR);
+                added.insert(name_key(&rel).into_owned(), (rel, *seen));
             }
         }
         for path in overlay.removed.keys() {
             if let Some(rel) = rel_components(path, dir) {
-                removed.insert(rel.join("\\").to_lowercase());
+                removed.insert(name_key(&rel.join(MAIN_SEPARATOR_STR)).into_owned());
             }
         }
         let track_hidden = !show_hidden && !added.is_empty();
@@ -1025,16 +1026,16 @@ impl Below {
         rel.clear();
         if !parent_rel.is_empty() {
             rel.push_str(parent_rel);
-            rel.push('\\');
+            rel.push(MAIN_SEPARATOR);
         }
         rel.push_str(name);
-        // Lowercase only when there are changes to look up (a path per item otherwise).
-        let lower = if self.added.is_empty() && self.removed.is_empty() {
-            String::new()
+        // No comparison key is needed when the index has no changes.
+        let key = if self.added.is_empty() && self.removed.is_empty() {
+            Cow::Borrowed("")
         } else {
-            rel.to_lowercase()
+            name_key(rel)
         };
-        if self.removed.contains(&lower) {
+        if self.removed.contains(key.as_ref()) {
             return Visited::Item;
         }
         let indexed_dir = node.flags() & FLAG_DIR != 0;
@@ -1050,7 +1051,7 @@ impl Below {
         let changed = if self.added.is_empty() {
             None
         } else {
-            self.added.remove(&lower)
+            self.added.remove(key.as_ref())
         };
         let (size, mtime, hidden, cloud, attrs) = match changed {
             Some((_, seen)) => {
@@ -1080,7 +1081,7 @@ impl Below {
         };
         if hidden && !self.show_hidden {
             if self.track_hidden && kind != EntryKind::File {
-                self.hidden_folders.insert(rel.to_lowercase());
+                self.hidden_folders.insert(name_key(rel).into_owned());
             }
             return Visited::Item;
         }
@@ -1107,7 +1108,6 @@ impl Below {
     /// Hands over what was recorded since the build and isn't in the index (new items), and
     /// returns the folders the index doesn't enter.
     fn fresh(mut self, cancel: &AtomicBool, found: &mut ItemSink<'_>) -> Option<IndexedTree> {
-        let key = |rel: &str| rel.to_lowercase();
         let mut fresh: Vec<(String, Seen)> =
             std::mem::take(&mut self.added).into_values().collect();
         fresh.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1116,12 +1116,13 @@ impl Below {
                 return None;
             }
             let gone_or_hidden = Path::new(&rel).ancestors().skip(1).any(|a| {
-                let a = key(&a.to_string_lossy());
-                self.removed.contains(&a) || self.hidden_folders.contains(&a)
+                let path = a.to_string_lossy();
+                let key = name_key(&path);
+                self.removed.contains(key.as_ref()) || self.hidden_folders.contains(key.as_ref())
             });
             if (seen.hidden && !self.show_hidden) || gone_or_hidden {
                 if seen.is_dir && seen.hidden && self.track_hidden {
-                    self.hidden_folders.insert(key(&rel));
+                    self.hidden_folders.insert(name_key(&rel).into_owned());
                 }
                 continue;
             }
@@ -2282,7 +2283,7 @@ impl Index {
         self.name_count = count;
     }
 
-    /// Node of `dir` (any letter case), if the index has its contents. With the children table it
+    /// Node of `dir`, if the index has its contents. With the children table it
     /// goes down from the root by name; without, one pass over the nodes up to `dir`'s.
     fn resolve(&self, dir: &Path, cancel: &AtomicBool) -> Option<u32> {
         let (root, rel) = self
@@ -2302,7 +2303,7 @@ impl Index {
                 cur = *children
                     .of_folder(cur)
                     .iter()
-                    .find(|&&id| eq_ignore_case(name_of(id), part))?;
+                    .find(|&&id| same_name(name_of(id), part))?;
             }
             return entered(&self.nodes[cur as usize]).then_some(cur);
         }
@@ -2315,9 +2316,7 @@ impl Index {
             let hit = if cur == NO_PARENT {
                 node.parent() == NO_PARENT && self.name(node) == root_name
             } else {
-                node.parent() == cur
-                    && depth < rel.len()
-                    && eq_ignore_case(self.name(node), &rel[depth])
+                node.parent() == cur && depth < rel.len() && same_name(self.name(node), &rel[depth])
             };
             if hit {
                 if cur != NO_PARENT {
@@ -4659,8 +4658,7 @@ impl Overlay {
                 }
                 continue;
             }
-            let slot = if let Some(slot) = out.iter().position(|c| eq_ignore_case(&c.name, &rel[0]))
-            {
+            let slot = if let Some(slot) = out.iter().position(|c| same_name(&c.name, &rel[0])) {
                 slot
             } else {
                 out.push(IndexedDirSize {
@@ -4837,17 +4835,29 @@ pub struct IndexedDirSize {
     pub skipped: Vec<(PathBuf, crate::dirsize::Usage)>,
 }
 
-/// Letter-case-insensitive name comparison (NTFS names are case-insensitive).
-fn eq_ignore_case(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
+/// A lookup key for a name or relative path. Unix permits names differing only by case.
+fn name_key(name: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        Cow::Owned(name.to_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
-/// Components of `path` below `base` (any letter case), `None` if it isn't below it.
+fn same_name(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
+    } else {
+        a == b
+    }
+}
+
+/// Components of `path` below `base`, `None` if it isn't below it.
 fn rel_components(path: &Path, base: &Path) -> Option<Vec<String>> {
     let mut path = path.components();
     for part in base.components() {
         let other = path.next()?;
-        if !eq_ignore_case(
+        if !same_name(
             &part.as_os_str().to_string_lossy(),
             &other.as_os_str().to_string_lossy(),
         ) {
@@ -4976,7 +4986,7 @@ impl MergeTrie {
             };
             let mut cur = 0;
             for part in rel {
-                let key = part.to_lowercase();
+                let key = name_key(&part).into_owned();
                 cur = if let Some(&next) = trie.nodes[cur].children.get(&key) {
                     next
                 } else {
@@ -5010,7 +5020,7 @@ impl MergeTrie {
         if children.is_empty() {
             return None;
         }
-        children.get(&name.to_lowercase()).copied()
+        children.get(name_key(name).as_ref()).copied()
     }
 
     /// Whether a folder above node `c` was removed (and not added back).
@@ -5065,6 +5075,10 @@ pub fn is_indexable(roots: &[PathBuf], path: &Path) -> bool {
             is_skipped_dir(&c)
         })
 }
+
+/// A fake volume with native path components on the host running the test.
+#[cfg(test)]
+pub(crate) const TEST_ROOT: &str = if cfg!(windows) { r"C:\" } else { "/" };
 
 #[cfg(test)]
 mod tests {
@@ -5670,10 +5684,10 @@ mod tests {
     #[test]
     fn items_under_stream_and_stop_when_asked() {
         let mut index = Index {
-            roots: vec![PathBuf::from(r"C:\")],
+            roots: vec![PathBuf::from(TEST_ROOT)],
             ..Index::default()
         };
-        let root = index.push(NO_PARENT, r"C:\", FLAG_DIR, 0, 0).unwrap();
+        let root = index.push(NO_PARENT, TEST_ROOT, FLAG_DIR, 0, 0).unwrap();
         let big = index.push(root, "big", FLAG_DIR, 0, 0).unwrap();
         let small = index.push(root, "small", FLAG_DIR, 0, 0).unwrap();
         for i in 0..1000 {
@@ -5687,28 +5701,42 @@ mod tests {
         index.push(sub, "two.txt", 0, 1, 0);
         let overlay = Overlay::default();
         let cancel = AtomicBool::new(false);
-        let (mut items, unindexed) =
-            collect_under(&index, Path::new(r"C:\small"), &overlay, false, &cancel).unwrap();
+        let (mut items, unindexed) = collect_under(
+            &index,
+            &Path::new(TEST_ROOT).join("small"),
+            &overlay,
+            false,
+            &cancel,
+        )
+        .unwrap();
         items.sort_by(|a, b| a.0.cmp(&b.0));
         let rels: Vec<&str> = items.iter().map(|(rel, _)| rel.as_str()).collect();
-        assert_eq!(rels, ["one.txt", "sub", r"sub\two.txt"]);
+        assert_eq!(
+            rels,
+            ["one.txt", "sub", &format!("sub{MAIN_SEPARATOR}two.txt")]
+        );
         assert!(unindexed.is_empty());
 
         let mut seen = 0;
-        let stopped =
-            index.items_under(Path::new(r"C:\"), &overlay, false, &cancel, &mut |_, _| {
+        let stopped = index.items_under(
+            Path::new(TEST_ROOT),
+            &overlay,
+            false,
+            &cancel,
+            &mut |_, _| {
                 seen += 1;
                 if seen == 10 {
                     std::ops::ControlFlow::Break(())
                 } else {
                     std::ops::ControlFlow::Continue(())
                 }
-            });
+            },
+        );
         assert!(stopped.is_none());
         assert_eq!(seen, 10, "nothing after the break");
 
         cancel.store(true, Ordering::Relaxed);
-        assert!(collect_under(&index, Path::new(r"C:\"), &overlay, false, &cancel).is_none());
+        assert!(collect_under(&index, Path::new(TEST_ROOT), &overlay, false, &cancel).is_none());
     }
 
     /// A cloud placeholder file is marked in the index (the pruned bit, which otherwise only
@@ -5719,13 +5747,14 @@ mod tests {
     fn cloud_placeholders_survive_save_refresh_and_merge() {
         const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
         let fs = FakeFs::new();
+        let root = Path::new(TEST_ROOT);
         let then = Some(UNIX_EPOCH + Duration::from_secs(1_000));
         let cloud = |name: &str| Entry {
             attributes: RECALL_ON_DATA_ACCESS,
             ..file(name)
         };
         fs.insert_dir(
-            r"C:\",
+            root,
             vec![
                 Entry {
                     modified: then,
@@ -5735,11 +5764,11 @@ mod tests {
                 file("plain.txt"),
             ],
         );
-        fs.insert_dir(r"C:\kept", vec![cloud("a.txt"), file("b.txt")]);
-        fs.insert_dir(r"C:\listed", vec![cloud("c.txt")]);
+        fs.insert_dir(root.join("kept"), vec![cloud("a.txt"), file("b.txt")]);
+        fs.insert_dir(root.join("listed"), vec![cloud("c.txt")]);
         let index = Index::build(
             fs.as_ref(),
-            &[PathBuf::from(r"C:\")],
+            &[root.to_owned()],
             2,
             &AtomicBool::new(false),
             &BuildProgress::default(),
@@ -5747,20 +5776,19 @@ mod tests {
             false,
         );
         let cancel = AtomicBool::new(false);
-        let clouds = |index: &Index, overlay: &Overlay| -> Vec<String> {
-            let (items, unindexed) =
-                collect_under(index, Path::new(r"C:\"), overlay, false, &cancel).unwrap();
+        let clouds = |index: &Index, overlay: &Overlay| -> Vec<PathBuf> {
+            let (items, unindexed) = collect_under(index, root, overlay, false, &cancel).unwrap();
             assert!(unindexed.is_empty(), "a placeholder isn't a pruned folder");
-            let mut out: Vec<String> = items
+            let mut out: Vec<PathBuf> = items
                 .into_iter()
                 .filter(|(_, entry)| entry.is_cloud_placeholder())
-                .map(|(rel, _)| rel)
+                .map(|(rel, _)| PathBuf::from(rel))
                 .collect();
             out.sort();
             out
         };
         let none = Overlay::default();
-        let before = [r"kept\a.txt", r"listed\c.txt"];
+        let before = ["kept/a.txt", "listed/c.txt"].map(PathBuf::from);
         assert_eq!(clouds(&index, &none), before);
 
         let mut bytes = Vec::new();
@@ -5789,17 +5817,17 @@ mod tests {
         // Downloaded since, and another one freed up.
         let mut overlay = Overlay::default();
         overlay.record(
-            PathBuf::from(r"C:\kept\a.txt"),
+            root.join("kept").join("a.txt"),
             Some(Seen::of(&file("a.txt"))),
         );
         overlay.record(
-            PathBuf::from(r"C:\kept\b.txt"),
+            root.join("kept").join("b.txt"),
             Some(Seen::of(&cloud("b.txt"))),
         );
         let mut saved = Vec::new();
         overlay.write_to(&mut saved).unwrap();
         let overlay = Overlay::read_from(&mut saved.as_slice()).unwrap();
-        let after = [r"kept\b.txt", r"listed\c.txt"];
+        let after = ["kept/b.txt", "listed/c.txt"].map(PathBuf::from);
         assert_eq!(clouds(&refreshed, &overlay), after, "with the changes");
         let merged = refreshed
             .merged(&overlay, &BuildRules::default(), &cancel)
@@ -6004,14 +6032,23 @@ mod tests {
     #[test]
     fn a_folder_is_found_through_the_table() {
         let fs = FakeFs::new();
-        fs.insert_dir(r"C:\a", vec![dir("deep"), file("top.txt")]);
-        fs.insert_dir(r"C:\a\deep", vec![dir("deeper")]);
-        fs.insert_dir(r"C:\a\deep\deeper", vec![file("x.txt"), file("y.txt")]);
-        fs.insert_dir(r"D:\b", vec![dir("Shallow")]);
-        fs.insert_dir(r"D:\b\Shallow", vec![file("z.txt")]);
+        let a = Path::new(TEST_ROOT).join("a");
+        let b = if cfg!(windows) {
+            PathBuf::from(r"D:\b")
+        } else {
+            PathBuf::from("/b")
+        };
+        fs.insert_dir(&a, vec![dir("deep"), file("top.txt")]);
+        fs.insert_dir(a.join("deep"), vec![dir("deeper")]);
+        fs.insert_dir(
+            a.join("deep").join("deeper"),
+            vec![file("x.txt"), file("y.txt")],
+        );
+        fs.insert_dir(&b, vec![dir("Shallow")]);
+        fs.insert_dir(b.join("Shallow"), vec![file("z.txt")]);
         let built = Index::build(
             fs.as_ref(),
-            &[PathBuf::from(r"C:\a"), PathBuf::from(r"D:\b")],
+            &[a.clone(), b.clone()],
             2,
             &AtomicBool::new(false),
             &BuildProgress::default(),
@@ -6020,16 +6057,16 @@ mod tests {
         );
         let (plain, table) = with_and_without_table(&built);
         let cancelled = AtomicBool::new(true);
-        let names = |index: &Index, dir: &str| {
+        let names = |index: &Index, dir: &Path| {
             let mut rels = Vec::new();
             index
                 .items_under(
-                    Path::new(dir),
+                    dir,
                     &Overlay::default(),
                     false,
                     &cancelled,
                     &mut |rel, _| {
-                        rels.push(rel.to_owned());
+                        rels.push(PathBuf::from(rel));
                         std::ops::ControlFlow::Continue(())
                     },
                 )
@@ -6038,26 +6075,33 @@ mod tests {
                     rels
                 })
         };
+        let subtree = ["deeper", "deeper/x.txt", "deeper/y.txt"]
+            .map(PathBuf::from)
+            .to_vec();
+        assert_eq!(names(&table, &a.join("deep")), Some(subtree.clone()));
         assert_eq!(
-            names(&table, r"C:\A\DEEP"),
-            Some(vec![
-                "deeper".to_owned(),
-                r"deeper\x.txt".to_owned(),
-                r"deeper\y.txt".to_owned()
-            ])
+            names(&table, &b.join("Shallow")),
+            Some(vec![PathBuf::from("z.txt")])
         );
+        // Windows resolves the same path regardless of the spelling of its root or children.
+        if cfg!(windows) {
+            assert_eq!(names(&table, Path::new(r"C:\A\DEEP")), Some(subtree));
+            assert_eq!(
+                names(&table, Path::new(r"d:\b\shallow")),
+                Some(vec![PathBuf::from("z.txt")])
+            );
+        } else {
+            assert_eq!(names(&table, &a.join("DEEP")), None);
+            assert_eq!(names(&table, &b.join("shallow")), None);
+        }
         assert_eq!(
-            names(&table, r"d:\b\shallow"),
-            Some(vec!["z.txt".to_owned()])
-        );
-        assert_eq!(
-            names(&table, r"C:\a\top.txt"),
+            names(&table, &a.join("top.txt")),
             Some(Vec::new()),
             "a file has no children"
         );
-        assert_eq!(names(&table, r"C:\a\gone"), None);
+        assert_eq!(names(&table, &a.join("gone")), None);
         assert_eq!(
-            names(&plain, r"C:\a\deep"),
+            names(&plain, &a.join("deep")),
             None,
             "the pass checks the cancel first"
         );
@@ -6357,9 +6401,10 @@ mod tests {
     #[test]
     fn chinese_names_are_found_by_pinyin() {
         let fs = FakeFs::new();
-        fs.insert_dir(r"C:\", vec![dir("docs")]);
+        let docs = Path::new(TEST_ROOT).join("docs");
+        fs.insert_dir(TEST_ROOT, vec![dir("docs")]);
         fs.insert_dir(
-            r"C:\docs",
+            &docs,
             vec![
                 file("报告.docx"),
                 file("2026季度報告.xlsx"),
@@ -6370,7 +6415,7 @@ mod tests {
         );
         let index = Index::build(
             fs.as_ref(),
-            &[PathBuf::from(r"C:\")],
+            &[PathBuf::from(TEST_ROOT)],
             2,
             &AtomicBool::new(false),
             &BuildProgress::default(),
@@ -6381,7 +6426,7 @@ mod tests {
         index.write_to(&mut bytes).unwrap();
         let copied = Index::read_from(&mut bytes.as_slice()).unwrap();
         let sorted = |hits: &[IndexHit]| {
-            let mut found = paths(hits);
+            let mut found: Vec<_> = hits.iter().map(|h| h.path.clone()).collect();
             found.sort();
             found
         };
@@ -6390,25 +6435,21 @@ mod tests {
             assert_eq!(
                 sorted(&hits),
                 [
-                    r"C:\docs\2026季度報告.xlsx",
-                    r"C:\docs\bg.png",
-                    r"C:\docs\报告.docx"
+                    docs.join("2026季度報告.xlsx"),
+                    docs.join("bg.png"),
+                    docs.join("报告.docx")
                 ]
             );
-            assert_eq!(
-                paths(&hits)[0],
-                r"C:\docs\bg.png",
-                "the name as typed first"
-            );
+            assert_eq!(hits[0].path, docs.join("bg.png"), "the name as typed first");
             let report = hits.iter().find(|h| h.path.ends_with("报告.docx")).unwrap();
             assert_eq!(report.highlights, vec![0..6], "报告 highlighted");
             assert_eq!(
                 sorted(&find(ix, "baogao", 10, false)),
-                [r"C:\docs\2026季度報告.xlsx", r"C:\docs\报告.docx"]
+                [docs.join("2026季度報告.xlsx"), docs.join("报告.docx")]
             );
             assert_eq!(
-                paths(&find(ix, "yhls", 10, false)),
-                [r"C:\docs\银行流水.pdf"],
+                sorted(&find(ix, "yhls", 10, false)),
+                [docs.join("银行流水.pdf")],
                 "行 read hang"
             );
             assert!(find(ix, "xyz", 10, false).is_empty());
@@ -6428,7 +6469,7 @@ mod tests {
             assert!(with("bgao", NameMatch::Exact).is_empty());
             assert_eq!(
                 with("bgao", NameMatch::Similar),
-                [r"C:\docs\2026季度報告.xlsx", r"C:\docs\报告.docx"]
+                [docs.join("2026季度報告.xlsx"), docs.join("报告.docx")]
             );
             assert_eq!(with("bg", NameMatch::Exact).len(), 3);
             assert!(with("bg", NameMatch::Similar).is_empty());
@@ -6443,10 +6484,10 @@ mod tests {
             size: 1,
             modified: 0,
         };
-        overlay.record(PathBuf::from(r"C:\docs\新建报告.txt"), Some(seen));
+        overlay.record(docs.join("新建报告.txt"), Some(seen));
         let query = q("xjbg");
         let hits = overlay.apply(index.find(&query, 10, false, 2), &query, 10, false);
-        assert_eq!(paths(&hits), [r"C:\docs\新建报告.txt"]);
+        assert_eq!(sorted(&hits), [docs.join("新建报告.txt")]);
         assert_eq!(hits[0].highlights, vec![0..12]);
     }
 
@@ -6619,15 +6660,18 @@ mod tests {
     /// and what it should hold.
     fn generated() -> (Index, Vec<Truth>) {
         let fs = FakeFs::new();
-        let mut truth: Vec<Truth> = vec![(r"C:\".into(), r"C:\".into(), false, true, 0)];
+        let root = Path::new(TEST_ROOT);
+        let mut truth: Vec<Truth> = vec![(TEST_ROOT.into(), TEST_ROOT.into(), false, true, 0)];
         let long = "long".repeat(40);
         // `insert_dir` adds each folder to its parent's listing itself (adding it again would list
         // it twice).
         for i in 0..20u64 {
             let folder = format!("proj{i}");
-            truth.push((format!(r"C:\{folder}"), folder.clone(), false, true, 0));
+            let path = root.join(&folder);
+            truth.push((path.display().to_string(), folder, false, true, 0));
             let mut entries = vec![dir("sub")];
-            truth.push((format!(r"C:\{folder}\sub"), "sub".into(), false, true, 0));
+            let sub = path.join("sub");
+            truth.push((sub.display().to_string(), "sub".into(), false, true, 0));
             let mut add = |name: String, size: u64, hidden: bool| {
                 let attributes = if hidden { 0x2 } else { 0 };
                 entries.push(Entry::new(
@@ -6637,7 +6681,13 @@ mod tests {
                     None,
                     attributes,
                 ));
-                truth.push((format!(r"C:\{folder}\{name}"), name, hidden, false, size));
+                truth.push((
+                    path.join(&name).display().to_string(),
+                    name,
+                    hidden,
+                    false,
+                    size,
+                ));
             };
             add("index.js".into(), 10 + i, false);
             add("package.json".into(), 20 + i, false);
@@ -6649,17 +6699,17 @@ mod tests {
             for j in 0..30 {
                 add(format!("report-{i}-{j}.txt"), 1000 * i + j, false);
             }
-            fs.insert_dir(format!(r"C:\{folder}"), entries);
+            fs.insert_dir(path, entries);
             let name = format!("report {i}.docx");
             fs.insert_dir(
-                format!(r"C:\{folder}\sub"),
+                &sub,
                 vec![Entry::new(name.as_str(), EntryKind::File, 7, None, 0)],
             );
-            truth.push((format!(r"C:\{folder}\sub\{name}"), name, false, false, 7));
+            truth.push((sub.join(&name).display().to_string(), name, false, false, 7));
         }
         let index = Index::build(
             fs.as_ref(),
-            &[PathBuf::from(r"C:\")],
+            &[PathBuf::from(TEST_ROOT)],
             2,
             &AtomicBool::new(false),
             &BuildProgress::default(),
@@ -7003,18 +7053,22 @@ mod tests {
             size,
             modified: 0,
         };
-        overlay.record(PathBuf::from(r"C:\proj1\new-report.md"), Some(seen(5)));
-        overlay.record(PathBuf::from(r"C:\proj2\Index.js"), Some(seen(6)));
-        overlay.record(PathBuf::from(r"C:\proj4\report-4-7.txt"), None);
+        let root = Path::new(TEST_ROOT);
+        let added = root.join("proj1").join("new-report.md");
+        let renamed = root.join("proj2").join("Index.js");
+        let removed = root.join("proj4").join("report-4-7.txt");
+        overlay.record(added.clone(), Some(seen(5)));
+        overlay.record(renamed.clone(), Some(seen(6)));
+        overlay.record(removed.clone(), None);
         let merged = index
             .merged(&overlay, &BuildRules::default(), &AtomicBool::new(false))
             .unwrap()
             .index;
         check(&merged);
         let found = |index: &Index, text: &str| paths(&same_both_ways(index, &q(text), false));
-        assert!(found(&merged, "new-report").contains(&r"C:\proj1\new-report.md".to_owned()));
-        assert!(found(&merged, "Index.js").contains(&r"C:\proj2\Index.js".to_owned()));
-        assert!(!found(&merged, "report-4-7").contains(&r"C:\proj4\report-4-7.txt".to_owned()));
+        assert!(found(&merged, "new-report").contains(&added.display().to_string()));
+        assert!(found(&merged, "Index.js").contains(&renamed.display().to_string()));
+        assert!(!found(&merged, "report-4-7").contains(&removed.display().to_string()));
 
         // Saved, then read back and mapped.
         let dir = std::env::temp_dir().join(format!("arke-index-passes-{}", std::process::id()));

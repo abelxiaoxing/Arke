@@ -2491,6 +2491,7 @@ mod tests {
     use super::*;
     use crate::entry::{Entry, EntryKind};
     use crate::fake::FakeFs;
+    use crate::index::TEST_ROOT;
     use crate::journal::FakeJournal;
 
     fn wait(what: &str, ok: impl Fn() -> bool) {
@@ -2696,17 +2697,19 @@ mod tests {
         let fs = FakeFs::new();
         let dir = |name: &str| Entry::new(name, EntryKind::Dir, 0, None, 0);
         let file = |name: &str| Entry::new(name, EntryKind::File, 1, None, 0);
-        fs.insert_dir(r"C:\", vec![dir("work")]);
+        let root = Path::new(TEST_ROOT);
+        let work = root.join("work");
+        fs.insert_dir(root, vec![dir("work")]);
         fs.insert_dir(
-            r"C:\work",
+            &work,
             vec![dir("docs"), dir("node_modules"), file("plan.txt")],
         );
-        fs.insert_dir(r"C:\work\docs", vec![file("plan-b.txt")]);
-        fs.insert_dir(r"C:\work\node_modules", vec![file("plan-lib.js")]);
+        fs.insert_dir(work.join("docs"), vec![file("plan-b.txt")]);
+        fs.insert_dir(work.join("node_modules"), vec![file("plan-lib.js")]);
         let svc = Arc::new(IndexService::start(
             Arc::clone(&fs) as Arc<dyn Fs>,
             IndexOptions {
-                roots: vec![PathBuf::from(r"C:\")],
+                roots: vec![root.to_path_buf()],
                 skip_build_dirs: true,
                 ..share_opts(None)
             },
@@ -2733,18 +2736,18 @@ mod tests {
             Some(source),
         );
         let find = |what: &str| {
-            let g = search.start(PathBuf::from(r"C:\work"), false, what, Clock::default());
+            let g = search.start(work.clone(), false, what, Clock::default());
             let r = loop {
                 let r = rx.recv_timeout(Duration::from_secs(5)).expect("no result");
                 if r.generation == g && !r.searching {
                     break r;
                 }
             };
-            let mut found: Vec<String> = r.hits.iter().map(|h| h.rel.to_string()).collect();
+            let mut found: Vec<_> = r.hits.iter().map(|h| PathBuf::from(&*h.rel)).collect();
             found.sort();
             found
         };
-        let all = [r"docs\plan-b.txt", r"node_modules\plan-lib.js", "plan.txt"];
+        let all = ["docs/plan-b.txt", "node_modules/plan-lib.js", "plan.txt"].map(PathBuf::from);
         let listed = fs.read_dir_calls();
         assert_eq!(find("plan"), all);
         assert_eq!(
@@ -2753,7 +2756,7 @@ mod tests {
             "only node_modules is listed"
         );
 
-        fs.emit(Path::new(r"C:\"), &WatchEvent::Rescan);
+        fs.emit(root, &WatchEvent::Rescan);
         assert_eq!(find("plan"), all, "walked");
     }
 
@@ -3036,19 +3039,21 @@ mod tests {
     #[test]
     fn watched_changes_are_found_after_a_restart() {
         let (dir, cache, _tmp) = temp_cache("watched");
-        let me = Path::new(r"C:\Users\me");
+        let root = Path::new(TEST_ROOT);
+        let me = root.join("Users").join("me");
         let fs = FakeFs::new();
         fs.insert_dir(
-            me,
+            &me,
             vec![Entry::new("report.docx", EntryKind::File, 1, None, 0)],
         );
         let fresh = || IndexOptions {
+            roots: vec![root.to_owned()],
             refresh_after: Duration::from_hours(24),
             ..opts(Some(cache.clone()))
         };
         let add = |name: &str| {
-            fs.add_file(me, name, 1);
-            fs.emit(Path::new(r"C:\"), &WatchEvent::Changed(vec![me.join(name)]));
+            fs.add_file(&me, name, 1);
+            fs.emit(root, &WatchEvent::Changed(vec![me.join(name)]));
         };
         {
             let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, fresh(), || {});
@@ -3069,9 +3074,13 @@ mod tests {
         let svc = IndexService::start(Arc::clone(&fs) as Arc<dyn Fs>, fresh(), || {});
         wait("loaded", || ready(&svc));
         assert_eq!(svc.last_rebuild(), None, "the saved index, as is, no walk");
-        assert_eq!(found(&svc, "new-report"), [r"C:\Users\me\new-report.md"]);
-        assert_eq!(found(&svc, "late-note"), [r"C:\Users\me\late-note.txt"]);
-        assert_eq!(found(&svc, "report.docx"), [r"C:\Users\me\report.docx"]);
+        for (query, name) in [
+            ("new-report", "new-report.md"),
+            ("late-note", "late-note.txt"),
+            ("report.docx", "report.docx"),
+        ] {
+            assert_eq!(found(&svc, query), [me.join(name).display().to_string()]);
+        }
     }
 
     /// Temporary files made and deleted since the build leave no removal records behind; a file
