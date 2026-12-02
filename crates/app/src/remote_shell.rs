@@ -1223,6 +1223,10 @@ impl Shell for RemoteShell {
         self.inner.clipboard_has_files()
     }
     #[cfg(target_os = "linux")]
+    fn same_drag_mount(&self, sources: &[PathBuf], dest: &Path) -> bool {
+        self.inner.same_drag_mount(sources, dest)
+    }
+    #[cfg(target_os = "linux")]
     fn cached_media_local(&self, path: &Path) -> Option<bool> {
         self.inner.cached_media_local(path)
     }

@@ -952,6 +952,10 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// Whether the clipboard has files, virtual ones included (format check only, clipboard not opened). UI thread safe.
     fn clipboard_has_files(&self) -> bool;
 
+    /// Whether all source paths and the destination belong to one known mount. UI thread;
+    /// a drag can ask on every pointer move, so this must not inspect the file system.
+    #[cfg(target_os = "linux")]
+    fn same_drag_mount(&self, sources: &[PathBuf], dest: &Path) -> bool;
     /// Linux's current mount snapshot: local disk, network share, or neither (including an
     /// unknown mount). Safe on the UI thread; never reads the files being considered for preview.
     #[cfg(target_os = "linux")]

@@ -140,13 +140,15 @@ impl DraggedFiles {
             .filter(|start| start.source == self.source.entity_id() && start.ix == self.ix)
     }
 
-    /// Whether a drop moves: shelf items copy unless Shift is held; list items follow
-    /// Explorer's rules ([`drop_is_move`]).
-    pub(crate) fn moves(&self, modifiers: Modifiers, paths: &[PathBuf], dest: &Path) -> bool {
-        if self.shelf.is_some() {
-            return modifiers.shift && !modifiers.control;
-        }
-        drop_is_move(modifiers, paths, dest)
+    /// Shelf items copy by default; list items move within the source shell’s volume.
+    fn moves(&self, modifiers: Modifiers, paths: &[PathBuf], dest: &Path, cx: &App) -> bool {
+        prefer_move(modifiers, || {
+            self.shelf.is_none()
+                && self
+                    .source
+                    .upgrade()
+                    .is_some_and(|source| source.read(cx).same_drag_volume(paths, dest))
+        })
     }
 }
 
@@ -278,8 +280,8 @@ pub(crate) struct DragPreview {
     paths: Vec<PathBuf>,
     count: usize,
     kind: FileKind,
-    /// Dragged from the shelf (copies unless Shift is held).
-    shelf: bool,
+    /// Source of the drop policy, also used when the item is released.
+    dragged: DraggedFiles,
     /// Offset of the press from the row's top-left. GPUI draws the drag view at cursor minus this
     /// offset, so without compensating, grabbing a wide row in the middle puts the card far away.
     grab: gpui::Point<gpui::Pixels>,
@@ -429,7 +431,7 @@ impl DragPreview {
             count: paths.len(),
             paths,
             kind,
-            shelf: dragged.shelf.is_some(),
+            dragged: dragged.clone(),
             grab: gpui::Point::default(),
         }
     }
@@ -488,12 +490,7 @@ impl DragPreview {
                     || dest.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                let moves = if self.shelf {
-                    modifiers.shift && !modifiers.control
-                } else {
-                    drop_is_move(modifiers, &self.paths, &dest)
-                };
-                if moves {
+                if self.dragged.moves(modifiers, &self.paths, &dest, cx) {
                     (
                         Icon::Cut,
                         t!("dnd.menu_move", dest = name).into_owned(),
@@ -646,7 +643,7 @@ pub(crate) const fn drop_links(modifiers: Modifiers) -> bool {
 }
 
 /// What a drop of files from another program does, by File Explorer's rules
-/// ([`drop_is_move`], [`drop_links`]), within what the program allows (a browser lets its files
+/// ([`prefer_move`], [`drop_links`]), within what the program allows (a browser lets its files
 /// be copied only). `None` with Alt held: the drop asks.
 #[cfg(windows)]
 fn external_effect(
@@ -660,7 +657,7 @@ fn external_effect(
     }
     let wanted = if drop_links(modifiers) {
         DropEffect::Link
-    } else if drop_is_move(modifiers, sources, dest) {
+    } else if prefer_move(modifiers, || same_named_volume(sources, dest)) {
         DropEffect::Move
     } else {
         DropEffect::Copy
@@ -719,18 +716,13 @@ fn show_external_effect(e: &gpui::DragMoveEvent<ExternalPaths>, window: &Window,
     crate::platform::sys::show_drop_effect(effect);
 }
 
-/// Whether a drop moves or copies, following Explorer's rules.
-pub(crate) fn drop_is_move(modifiers: Modifiers, sources: &[PathBuf], dest: &Path) -> bool {
-    if modifiers.control {
-        return false;
-    }
-    if modifiers.shift {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    if dest.is_absolute() {
-        return crate::platform::linux::same_drag_mount(sources, dest);
-    }
+/// Ctrl and Shift override the volume default; neither needs a mount lookup.
+fn prefer_move(modifiers: Modifiers, same_volume: impl FnOnce() -> bool) -> bool {
+    !modifiers.control && (modifiers.shift || same_volume())
+}
+
+/// Drive letters, UNC prefixes or remote server origins identify these volumes by name.
+fn same_named_volume(sources: &[PathBuf], dest: &Path) -> bool {
     let dest_volume = volume(dest);
     sources.iter().all(|s| volume(s) == dest_volume)
 }
@@ -792,7 +784,7 @@ pub(crate) fn drop_into(dragged: &DraggedFiles, dest: PathBuf, window: &mut Wind
         }
         return;
     }
-    let is_move = dragged.moves(window.modifiers(), &paths, &dest);
+    let is_move = dragged.moves(window.modifiers(), &paths, &dest, cx);
     if is_move && dragged.shelf.is_some() && useful_drop(&paths, &dest) {
         crate::shelf::ShelfStore::global(cx).update(cx, |s, _| s.note_moving(&paths));
     }
@@ -817,6 +809,14 @@ pub(crate) fn stop_drag(window: &mut Window, cx: &mut App) {
 }
 
 impl Explorer {
+    pub(super) fn same_drag_volume(&self, sources: &[PathBuf], dest: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        if dest.is_absolute() {
+            return self.services.shell.same_drag_mount(sources, dest);
+        }
+        same_named_volume(sources, dest)
+    }
+
     /// Right button pressed on an item: remember it; the menu opens on release, or it becomes a
     /// drag once the mouse moves.
     pub(crate) fn note_right_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1222,6 +1222,9 @@ mod tests {
 
     #[test]
     fn same_volume_moves_other_volume_copies() {
+        let drop_is_move = |mods, paths: &[PathBuf], dest: &Path| {
+            prefer_move(mods, || same_named_volume(paths, dest))
+        };
         let src = [PathBuf::from(r"C:\a\x.txt")];
         // Drive letters and UNC shares have volume prefixes on Windows; Linux uses the
         // native mount cache (covered by the Linux mount classifier tests).

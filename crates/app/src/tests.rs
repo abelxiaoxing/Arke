@@ -995,6 +995,12 @@ impl Shell for FakeShell {
     }
 
     #[cfg(target_os = "linux")]
+    fn same_drag_mount(&self, sources: &[PathBuf], dest: &Path) -> bool {
+        // FakeFs has a single POSIX root, independent of the host’s mounted disks.
+        dest.is_absolute() && sources.iter().all(|p| p.is_absolute())
+    }
+
+    #[cfg(target_os = "linux")]
     fn cached_media_local(&self, path: &Path) -> Option<bool> {
         path.is_absolute().then_some(true)
     }

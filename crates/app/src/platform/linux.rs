@@ -119,12 +119,11 @@ fn media_local(mounts: &[(PathBuf, MountKind)], path: &Path) -> Option<bool> {
     }
 }
 
-pub(crate) fn same_drag_mount(sources: &[PathBuf], dest: &Path) -> bool {
-    same_mount(&MOUNTS.read(), sources, dest)
-}
-
 fn same_mount(mounts: &[(PathBuf, MountKind)], sources: &[PathBuf], dest: &Path) -> bool {
-    let index = |path: &Path| mounts.iter().position(|(point, _)| path.starts_with(point));
+    let index = |path: &Path| {
+        let path = real(path);
+        mounts.iter().position(|(point, _)| path.starts_with(point))
+    };
     index(dest).is_some_and(|target| sources.iter().all(|p| index(p) == Some(target)))
 }
 
@@ -545,6 +544,10 @@ impl Shell for LinuxShell {
     ) -> Result<Option<arke_core::media_info::MediaDetails>, ShellError> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         crate::thumb_host::media_details(path).map_err(|e| ShellError::Host(e.to_string()))
+    }
+
+    fn same_drag_mount(&self, sources: &[PathBuf], dest: &Path) -> bool {
+        same_mount(&MOUNTS.read(), sources, dest)
     }
 
     fn cached_media_local(&self, path: &Path) -> Option<bool> {

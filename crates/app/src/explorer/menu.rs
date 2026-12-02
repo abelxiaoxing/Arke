@@ -3194,9 +3194,7 @@ impl Explorer {
             None,
             C::DropCopy,
         );
-        let default_move =
-            crate::explorer::dnd::drop_is_move(gpui::Modifiers::default(), &sources, &dest);
-        let mut entries = if default_move {
+        let mut entries = if self.same_drag_volume(&sources, &dest) {
             vec![move_item, copy_item]
         } else {
             vec![copy_item, move_item]
