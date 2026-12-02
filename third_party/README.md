@@ -17,9 +17,6 @@ the pristine package, so an upgrade re-applies them and a check catches an edit 
   folders), applied before the patches so they don't carry deleted files.
 - `version.txt`: the package version the patches apply to.
 
-The first patches are committed with the upgrade to 0.3.14; until then the folder doesn't exist
-and `check` says so.
-
 `cargo xtask gpui-patches` (`tools/xtask/src/gpui_patches.rs`) keeps them and the copies in step.
 It downloads the pristine package once from crates.io, checks its SHA-256 against the crates.io
 index and caches it in `target/gpui-upstream/`. Line endings are compared as LF, and the files
@@ -31,8 +28,8 @@ index and caches it in `target/gpui-upstream/`. Line endings are compared as LF,
 | `export [--per-file]` | Writes the patches from the copies. Existing patches keep their order and description and are rewritten as what they change in the copy's version; changes no patch has go into a new last patch, `NNNN-unsorted.patch`. With no patches yet, or `--per-file`, one patch per changed file. |
 | `apply <version> [--force]` | Builds the pristine `<version>` plus the patches in `target/gpui-upstream/work/`, reports each patch as applied, merged (3-way), already upstream or conflicting, and only then swaps the copy in (the old one goes to `target/gpui-upstream/backup/`). With a conflict it replaces nothing, unless `--force` puts the result with its conflict markers in place. |
 
-Each takes `--crate gpui-pre` or `--crate gpui-pre-windows` for one crate, and `--root <dir>` to
-work on the `third_party` folder in `<dir>` instead of the workspace's.
+Each takes `--crate gpui-pre`, `--crate gpui-pre-linux` or `--crate gpui-pre-windows` for one
+crate, and `--root <dir>` to work on the `third_party` folder in `<dir>` instead of the workspace's.
 
 To change GPUI:
 1. Edit the copy and test the change.
@@ -364,6 +361,32 @@ Zed's Windows platform crate (Apache-2.0), unchanged except for:
   log says how long it took (`GPU memory released`). Test:
   `releasing_idle_memory_keeps_the_device`. Worth offering upstream. (#658)
 
+## gpui-pre-linux 0.3.14
+
+Zed's Linux platform crate (Apache-2.0), with these changes for Linux desktop clients (#65):
+
+- `xim_handler.rs` `XimHandler::handle_create_ic`: a new input context is given the focus
+  (`set_focus`, XIM's `SetICFocus`), as the XIM specification has clients do and as every
+  toolkit does. Upstream never sends it. Fcitx5's XIM server goes by that focus state: with
+  Fcitx5 5.1 the input method could be switched on for Arke's window (`fcitx5-remote -o`), but
+  typed pinyin was never converted; with the focus, `nihao` turns into candidates and commits.
+- `client.rs` `reset_ime`: the context gives up the focus (`unset_focus`) before it is reset,
+  when the window loses the keyboard.
+- `client.rs` `handle_events`: the connection is flushed after a batch of events. libxcb holds
+  requests back until something flushes, and upstream flushes only on pointer activity (a cursor
+  change) or the next frame request: a window given the keyboard alone had its context's
+  requests sit in the buffer until the pointer moved.
+- `src/linux/x11/dnd.rs`, `client.rs`, `window.rs`: hand an out-of-window file drag to XDND
+  v3–5. Its source serves `XdndSelection` (not `CLIPBOARD`); its target accepts local URI lists
+  as copies, including X11 incremental transfers. A release outside a target is not a drop.
+- `src/linux/wayland/{client,clipboard}.rs` and `src/linux/platform.rs`: offer and request
+  clipboard MIME types through the focused seat and its input serial. Track ownership by
+  generation: focus loss isn't source cancellation, and an old cut cannot clear a new offer.
+  File drags advertise the action the receiver can actually complete, with URI data belonging
+  to the specific drag source. Text and primary selection keep their separate paths.
+
+Worth offering upstream (Zed has the same code).
+
 ## gpui-pre 0.3.14
 
 Zed's GPUI (Apache-2.0), unchanged except for:
@@ -404,6 +427,10 @@ Zed's GPUI (Apache-2.0), unchanged except for:
   long Arabic and a long Hebrew name in a medium icon's tile fill both lines, stay inside it,
   start on the first line and end with the ellipsis at the left). Worth offering upstream.
   (#277)
+- `src/platform.rs`, `src/app.rs`: optional Linux/FreeBSD `MimeClipboard` and a MIME byte entry
+  for multiple representations of one clipboard item. Other platforms need no implementation.
+  The app uses GPUI's existing external file drag payload API; it isn't a second drag loop.
+
 - `Cargo.toml` `image` features: only `bmp`, `gif`, `jpeg`, `png`, `rayon`, `tiff` and `webp`.
   Upstream also enables `dds`, `exr`, `ff`, `hdr`, `ico`, `pnm`, `qoi` and `tga`, which compiled
   decoders (`exr` and `qoi` with their own crates) that Arke never reaches: its thumbnails,

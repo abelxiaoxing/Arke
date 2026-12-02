@@ -891,7 +891,7 @@ fn cmd_publish(args: &[String]) -> Result<()> {
 }
 
 fn curl(args: &[&str]) -> Result<String> {
-    let out = Command::new("curl.exe")
+    let out = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
         .args(args)
         .output()
         .context("curl")?;

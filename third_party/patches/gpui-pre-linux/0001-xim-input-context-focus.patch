@@ -1,0 +1,53 @@
+Set and release the XIM input context focus and flush requests after each event batch.
+
+diff --git a/src/linux/x11/client.rs b/src/linux/x11/client.rs
+index e21f019c6493666b344ef6c8537e00ff7d29f543..76137c8d627e9fc9d407e82e8a8043680b256c81 100644
+--- a/src/linux/x11/client.rs
++++ b/src/linux/x11/client.rs
+@@ -810,6 +810,11 @@ impl X11Client {
+                     });
+                 }
+             }
++            // Arke: what the input method was asked in there (a context for the window that
++            // took the keyboard, and the focus for it) is sent now. libxcb holds requests back
++            // until something flushes, and the next flush could wait for a pointer motion: a
++            // window given the keyboard alone had no input method until then.
++            self.0.borrow().xcb_connection.flush().log_err();
+         }
+         Ok(())
+     }
+@@ -863,6 +868,9 @@ impl X11Client {
+         state.composing = false;
+         if let Some(mut ximc) = state.ximc.take() {
+             if let Some(xim_handler) = state.xim_handler.as_ref() {
++                // Arke: the window lost the keyboard, so its context gives up the focus (see
++                // `XimHandler::handle_create_ic`), then is reset.
++                ximc.unset_focus(xim_handler.im_id, xim_handler.ic_id).ok();
+                 ximc.reset_ic(xim_handler.im_id, xim_handler.ic_id).ok();
+             } else {
+                 log::error!("bug: xim handler not set in reset_ime");
+diff --git a/src/linux/x11/xim_handler.rs b/src/linux/x11/xim_handler.rs
+index 82b7c96312b3b0bdc95b42fd8acbd7b93acbfb06..31a19e24b4eb5c8d1e6801f59612e0ba3809acf3 100644
+--- a/src/linux/x11/xim_handler.rs
++++ b/src/linux/x11/xim_handler.rs
+@@ -57,13 +57,17 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler
+ 
+     fn handle_create_ic(
+         &mut self,
+-        _client: &mut C,
+-        _input_method_id: u16,
++        client: &mut C,
++        input_method_id: u16,
+         input_context_id: u16,
+     ) -> Result<(), ClientError> {
+         self.connected = true;
+         self.ic_id = input_context_id;
+-        Ok(())
++        // Arke: the new context takes the focus. An input method that goes by the XIM focus
++        // state (Fcitx5's XIM server) takes no key, and commits nothing, for a context that
++        // has none: with Fcitx5 5.1 the input method could be switched on for Arke's window
++        // but typed pinyin was never converted.
++        client.set_focus(input_method_id, input_context_id)
+     }
+ 
+     fn handle_commit(

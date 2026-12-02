@@ -1,0 +1,74 @@
+Expose optional MIME clipboard negotiation and Linux/FreeBSD MIME byte entries.
+
+diff --git a/src/app.rs b/src/app.rs
+index b3f405f87c6f51394038249f0add080455265793..fe817a2e57ca9d29f9976675cd3f0e72c3a7e326 100644
+--- a/src/app.rs
++++ b/src/app.rs
+@@ -1940,6 +1940,11 @@ impl App {
+         self.platform.button_layout()
+     }
+ 
++    /// Returns a handle for reading and offering custom clipboard formats.
++    pub fn mime_clipboard(&self) -> Option<std::rc::Rc<dyn crate::MimeClipboard>> {
++        self.platform.mime_clipboard()
++    }
++
+     /// Reads data from the platform clipboard.
+     pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+         self.platform.read_from_clipboard()
+diff --git a/src/platform.rs b/src/platform.rs
+index 4533e08fc6546b3e63f4c1d5e7df6479ce184bbd..4356b07de6b778d56b56d49b1b2882e12be37013 100644
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -629,6 +629,11 @@ pub trait Platform: 'static {
+         size(px(2.), px(2.))
+     }
+ 
++    /// Native clipboard access to individually negotiated MIME types, when supported.
++    fn mime_clipboard(&self) -> Option<Rc<dyn MimeClipboard>> {
++        None
++    }
++
+     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
+     fn write_to_clipboard(&self, item: ClipboardItem);
+ 
+@@ -3248,7 +3253,23 @@ impl std::fmt::Display for ClipboardReadError {
+ 
+ impl std::error::Error for ClipboardReadError {}
+ 
+-/// Either a ClipboardString or a ClipboardImage
++/// Selection changes carry a generation and the advertised MIME types, without reading data.
++pub type ClipboardOfferListener = Box<dyn Fn(u32, &[String])>;
++
++/// MIME negotiation on the UI thread. Reading an external offer returns immediately;
++/// the transfer finishes on the background executor.
++pub trait MimeClipboard {
++    /// Reports the current offer and subsequent changes.
++    fn observe(&self, listener: ClipboardOfferListener);
++    /// Claims the selection, returning its generation on success.
++    fn write(&self, item: ClipboardItem) -> Result<u32>;
++    /// Reads the first available representation and identifies its selection generation.
++    fn read(&self, types: &[&str]) -> Option<(u32, Task<Result<Vec<u8>>>)>;
++    /// Releases our selection if it still matches the completed operation.
++    fn clear_if(&self, generation: u32);
++}
++
++/// One representation of a clipboard item.
+ #[derive(Clone, Debug, Eq, PartialEq)]
+ pub enum ClipboardEntry {
+     /// A string entry
+@@ -3257,6 +3278,14 @@ pub enum ClipboardEntry {
+     Image(Image),
+     /// A file entry
+     ExternalPaths(crate::ExternalPaths),
++    /// Bytes served on request under this MIME type.
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    Mime {
++        /// The negotiated MIME type.
++        mime_type: String,
++        /// The representation passed to the clipboard's reader.
++        bytes: Vec<u8>,
++    },
+ }
+ 
+ impl ClipboardItem {
