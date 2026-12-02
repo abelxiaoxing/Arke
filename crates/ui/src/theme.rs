@@ -27,11 +27,31 @@ pub const DEFAULT_UI_FONT: &str = "Segoe UI Variable Text";
 /// User-selected UI font (`None` if unchanged).
 static FONT: parking_lot::RwLock<Option<gpui::SharedString>> = parking_lot::RwLock::new(None);
 
+/// The platform's own UI font, where it has one beside the bundled choice (Linux: the desktop's).
+static PLATFORM_FONT: parking_lot::RwLock<Option<gpui::SharedString>> =
+    parking_lot::RwLock::new(None);
+
 /// UI font.
 pub(crate) fn ui_font() -> gpui::SharedString {
     FONT.read()
         .clone()
+        .or_else(|| PLATFORM_FONT.read().clone())
         .unwrap_or_else(|| DEFAULT_UI_FONT.into())
+}
+
+/// Sets the platform's default UI font (what the user gets with no font of their own). Returns
+/// whether the look changed.
+pub fn set_platform_font(name: &str) -> bool {
+    let wanted =
+        (!name.trim().is_empty()).then(|| gpui::SharedString::from(name.trim().to_owned()));
+    let mut font = PLATFORM_FONT.write();
+    if *font == wanted {
+        return false;
+    }
+    *font = wanted;
+    drop(font);
+    LOOK.fetch_add(1, Ordering::Relaxed);
+    true
 }
 
 /// Sets the UI font (empty string means default). Returns whether it changed.
