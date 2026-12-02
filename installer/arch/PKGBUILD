@@ -4,7 +4,7 @@
 # Use a fresh makepkg directory when changing remotes. No upstream tag is changed.
 pkgname=arke
 pkgver=0.11.0
-pkgrel=1
+pkgrel=2
 pkgdesc="A fast file explorer: tabs, a tree sidebar, a path bar that searches as you type"
 arch=('x86_64')
 url="https://github.com/Koimsurai/Arke"
