@@ -468,6 +468,9 @@ fn column_cmp(
         SortColumn::Extension => a.extension().cmp(b.extension()),
         SortColumn::Size => size_a.cmp(&size_b),
         SortColumn::Created => a.created.cmp(&b.created),
+        #[cfg(target_os = "linux")]
+        SortColumn::Attributes => a.unix_mode.cmp(&b.unix_mode),
+        #[cfg(not(target_os = "linux"))]
         SortColumn::Attributes => a.attribute_letters().cmp(b.attribute_letters()),
     }
 }
@@ -1273,10 +1276,19 @@ mod tests {
             .toggled(SortColumn::Extension)
             .sort(&mut v);
         assert_eq!(names(&v), ["c", "a.TXT", "d.txt", "b.zip"]);
-        // Letters: "" < "A" < "H" < "RA".
+        #[cfg(target_os = "linux")]
+        {
+            for (entry, mode) in v.iter_mut().zip([0o755, 0o4755, 0o640, 0o600]) {
+                entry.unix_mode = Some(mode);
+            }
+        }
+        // Numeric permissions on Linux; on Windows the letters "" < "A" < "H" < "RA".
         SortSpec::default()
             .toggled(SortColumn::Attributes)
             .sort(&mut v);
+        #[cfg(target_os = "linux")]
+        assert_eq!(names(&v), ["b.zip", "d.txt", "c", "a.TXT"]);
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(names(&v), ["d.txt", "b.zip", "c", "a.TXT"]);
     }
 

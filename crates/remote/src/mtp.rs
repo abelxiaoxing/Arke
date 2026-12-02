@@ -82,7 +82,15 @@ pub trait Portable: Send + Sync {
 }
 
 /// No devices (other platforms; tests that don't need any).
+#[derive(Default)]
 pub struct NoDevices;
+
+impl NoDevices {
+    /// Makes one.
+    pub fn new() -> Self {
+        Self
+    }
+}
 
 impl Portable for NoDevices {
     fn devices(&self) -> RemoteResult<Vec<Device>> {

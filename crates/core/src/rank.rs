@@ -279,6 +279,59 @@ pub fn frecent_hits(
     out
 }
 
+/// Hits for the given paths that match `query`, scored and highlighted as the index would
+/// (`plocate` on Linux names the paths; the matching is Arke's). `stat` reads an item (dropped
+/// when gone); hidden items are dropped unless `show_hidden`. At most `max`.
+pub fn hits_among(
+    paths: impl Iterator<Item = PathBuf>,
+    query: &Query,
+    show_hidden: bool,
+    max: usize,
+    stat: impl Fn(&Path) -> Option<Stat>,
+) -> Vec<IndexHit> {
+    let mut out = Vec::new();
+    let mut matcher = PathMatcher::new(query);
+    if matcher.is_none() && !query.has_filters() {
+        return out;
+    }
+    for path in paths {
+        if out.len() >= max {
+            break;
+        }
+        let (score, highlights) = if let Some(matcher) = &mut matcher {
+            let Some(found) = matcher.matches(&path) else {
+                continue;
+            };
+            found
+        } else {
+            (0, Vec::new())
+        };
+        let Some(st) = stat(&path) else {
+            continue;
+        };
+        if st.hidden && !show_hidden {
+            continue;
+        }
+        let name = path.file_name().map_or_default(|n| n.to_string_lossy());
+        let modified = st
+            .modified
+            .and_then(|m| m.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        if query.has_filters() && !query.accepts(&name, st.is_dir, st.size, modified) {
+            continue;
+        }
+        out.push(IndexHit::new(
+            path,
+            st.is_dir,
+            st.size,
+            st.modified,
+            highlights,
+            score,
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

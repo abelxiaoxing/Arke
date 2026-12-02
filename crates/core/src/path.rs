@@ -19,17 +19,20 @@ pub fn resolve_input(current: &Path, input: &str) -> Option<PathBuf> {
     if let Some(here) = crate::remote::RemoteUrl::from_path(current) {
         return Some(here.join(trimmed).to_path());
     }
-    let mut s = trimmed.replace('/', "\\");
+    // Windows writes separators as `\`, and a `/` typed there is taken for one; Unix keeps `/`
+    // (a `\` in a Unix name is a character of the name).
+    let mut s = if cfg!(windows) {
+        trimmed.replace('/', "\\")
+    } else {
+        trimmed.to_owned()
+    };
     // "C:" -> "C:\"; bare "C:" means the drive's current directory, which is surprising.
-    if s.len() == 2 && s.ends_with(':') {
+    if cfg!(windows) && s.len() == 2 && s.ends_with(':') {
         s.push('\\');
     }
     let p = PathBuf::from(&s);
-    let joined = if p.is_absolute() || s.starts_with("\\\\") {
-        p
-    } else {
-        current.join(p)
-    };
+    let absolute = p.is_absolute() || (cfg!(windows) && s.starts_with("\\\\"));
+    let joined = if absolute { p } else { current.join(p) };
     Some(normalize(&joined))
 }
 
@@ -262,10 +265,18 @@ pub fn unverbatim(path: &Path) -> PathBuf {
 ///
 /// Custom place names are saved under it (`place_names.rs`), so its output must not change.
 pub fn compare_key(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_lowercase()
+    if cfg!(windows) {
+        path.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    } else {
+        // Unix compares paths by byte and case: `Report` and `report` are two folders. A name
+        // that is no UTF-8 keeps its bytes (`name::encode`), so two such names stay apart too.
+        crate::name::encode(path.as_os_str())
+            .trim_end_matches('/')
+            .to_owned()
+    }
 }
 
 /// `text` without a leading `\\?\` (`\\?\UNC\server` becomes `\\server`); other text as it is.
@@ -284,10 +295,12 @@ pub fn strip_verbatim_text(text: &str) -> Cow<'_, str> {
 /// slash, a trailing slash). String handling only.
 pub fn is_same_or_inside(path: &Path, top: &Path) -> bool {
     let (path, top) = (compare_key(path), compare_key(top));
+    // `compare_key` writes `/` as `\\` on Windows and keeps it on Unix.
+    let separator = if cfg!(windows) { '\\' } else { '/' };
     path == top
         || path
             .strip_prefix(&top)
-            .is_some_and(|rest| rest.starts_with('\\'))
+            .is_some_and(|rest| rest.starts_with(separator))
 }
 
 /// Whether the Windows shell (Explorer's copy engine, the Recycle Bin) chokes on this name even
@@ -429,29 +442,40 @@ pub fn validate_file_name(name: &str) -> Result<(), NameError> {
 /// Unique name: `New folder`, `New folder (2)`, `New folder (3)`, ...
 /// `exists` receives lowercase names (Windows names are case-insensitive).
 pub fn unique_name(base: &str, exists: impl Fn(&str) -> bool) -> String {
-    let taken = |candidate: &str| exists(&candidate.to_lowercase());
-    if !taken(base) {
-        return base.to_owned();
-    }
-    // The cap is only a safety net.
-    (2..100_000u32)
-        .map(|n| format!("{base} ({n})"))
-        .find(|c| !taken(c))
-        .unwrap_or_else(|| base.to_owned())
+    unique_item_name(base, true, |n| exists(&n.to_lowercase()))
 }
 
 /// Like [`unique_name`] but numbers before the extension ("New Text Document (2).txt"),
 /// as Explorer does.
 pub fn unique_file_name(stem: &str, ext: &str, exists: impl Fn(&str) -> bool) -> String {
-    let taken = |candidate: &str| exists(&candidate.to_lowercase());
-    let first = format!("{stem}.{ext}");
-    if !taken(&first) {
-        return first;
+    numbered_name(format!("{stem}.{ext}").into(), stem.len(), |n| {
+        exists(&n.to_lowercase())
+    })
+}
+
+/// The first available name for a folder or file, numbering before a file's extension (but
+/// after a leading dot). `exists` receives the original spelling, so the caller can compare
+/// according to the destination's naming rules.
+pub fn unique_item_name(name: &str, is_dir: bool, exists: impl Fn(&str) -> bool) -> String {
+    let insert = if is_dir {
+        None
+    } else {
+        name.rfind('.').filter(|&at| at > 0)
+    };
+    numbered_name(name.into(), insert.unwrap_or(name.len()), exists)
+}
+
+fn numbered_name(name: Cow<'_, str>, insert: usize, exists: impl Fn(&str) -> bool) -> String {
+    if exists(&name) {
+        let (base, extension) = name.split_at(insert);
+        for n in 2..100_000u32 {
+            let candidate = format!("{base} ({n}){extension}");
+            if !exists(&candidate) {
+                return candidate;
+            }
+        }
     }
-    (2..100_000u32)
-        .map(|n| format!("{stem} ({n}).{ext}"))
-        .find(|c| !taken(c))
-        .unwrap_or(first)
+    name.into_owned()
 }
 
 /// Default selection when renaming, as a byte range: the stem for files, everything for folders.
@@ -797,5 +821,53 @@ mod tests {
         for name in ["a.txt", ".gitignore", "console", "x.y"] {
             assert!(!shell_unsafe_name(name), "{name}");
         }
+    }
+}
+
+/// The path helpers on Unix, where `/` is the separator and names compare by byte.
+#[cfg(all(test, not(windows)))]
+mod unix_tests {
+    use super::*;
+
+    /// Unix compares paths by case: two folders that differ in case are two folders (each keeps
+    /// its own view settings and tab), and a name that is no UTF-8 is keyed by its bytes.
+    #[cfg(not(windows))]
+    #[test]
+    fn keys_tell_folders_apart_by_case_on_unix() {
+        use std::os::unix::ffi::OsStrExt;
+        let key = |p: &Path| compare_key(p);
+        assert_eq!(key(Path::new("/home/me/Docs/")), "/home/me/Docs");
+        assert_ne!(
+            key(Path::new("/home/me/Docs")),
+            key(Path::new("/home/me/docs"))
+        );
+        let gbk = Path::new("/home/me").join(std::ffi::OsStr::from_bytes(b"\xb1\xa8\xb8\xe6.txt"));
+        let bad = Path::new("/home/me").join(std::ffi::OsStr::from_bytes(b"\xff\xfe.txt"));
+        assert_ne!(key(&gbk), key(&bad));
+        assert!(key(&gbk).starts_with("/home/me/"), "{}", key(&gbk));
+    }
+
+    /// The path bar on Unix: `/` is the separator and an absolute path is one from its first
+    /// character; a `\` is a character of a name.
+    #[cfg(not(windows))]
+    #[test]
+    fn typed_paths_are_unix_paths_on_unix() {
+        let current = Path::new("/home/me/Docs");
+        assert_eq!(
+            resolve_input(current, "/opt/arke-root-test"),
+            Some(PathBuf::from("/opt/arke-root-test"))
+        );
+        assert_eq!(
+            resolve_input(current, "../a b/c/./d"),
+            Some(PathBuf::from("/home/me/a b/c/d"))
+        );
+        assert_eq!(
+            resolve_input(current, r"a\b"),
+            Some(PathBuf::from(r"/home/me/Docs/a\b"))
+        );
+        assert_eq!(
+            resolve_input(current, "  \"/opt/x\" "),
+            Some(PathBuf::from("/opt/x"))
+        );
     }
 }

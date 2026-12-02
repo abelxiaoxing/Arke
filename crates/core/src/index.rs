@@ -3505,6 +3505,13 @@ impl Readahead {
 
 /// Whether reading `len` bytes ahead is worth it with `available` bytes of physical memory free:
 /// only when that takes at most a quarter of it.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "only Windows reads a file ahead (PrefetchVirtualMemory)"
+    )
+)]
 const fn worth_reading_ahead(len: u64, available: u64) -> bool {
     len <= available / 4
 }
