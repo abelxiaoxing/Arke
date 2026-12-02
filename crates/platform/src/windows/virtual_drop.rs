@@ -154,16 +154,7 @@ pub struct VirtualDrop {
     source: Source,
 }
 
-/// What [`VirtualDrop::extract`] wrote.
-#[derive(Debug, Default)]
-pub struct Extraction {
-    /// The top-level items written, in the order the source listed them.
-    pub top: Vec<PathBuf>,
-    /// Cancelled before every item was written.
-    pub cancelled: bool,
-    /// The first item that couldn't be written, if any.
-    pub failed: Option<PlatformError>,
-}
+pub use crate::types::Extraction;
 
 impl VirtualDrop {
     /// Reads the drop. Call on the thread that received it, while it is handled.

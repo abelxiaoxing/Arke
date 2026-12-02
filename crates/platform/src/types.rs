@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use crate::error::PlatformError;
 use arke_core::failure::FailReason;
 
 /// The window a dialog or an operation belongs to, so the system can parent its dialogs to it and
@@ -124,6 +125,7 @@ impl ItemFailure {
     }
 
     /// From an I/O error (permanent delete).
+    #[cfg(windows)]
     pub(crate) fn io(path: PathBuf, error: &std::io::Error) -> Self {
         let text = error.to_string();
         // Without the trailing "(os error N)".
@@ -493,13 +495,19 @@ const SEEN_SLACK: std::time::Duration = std::time::Duration::from_secs(2);
 impl Seen {
     /// Whether `found` is still the file the user saw.
     pub fn is(&self, found: &Found) -> bool {
-        let (Some(seen), Some(now)) = (self.modified, found.modified) else {
+        Self::matches_file(self.size, self.modified, found)
+    }
+
+    /// Compares the recorded file identity without requiring the display path. Elevated Linux
+    /// transfers carry their actual path as bytes separately from the recorded size and time.
+    pub fn matches_file(size: u64, modified: Option<SystemTime>, found: &Found) -> bool {
+        let (Some(seen), Some(now)) = (modified, found.modified) else {
             return false;
         };
         let gap = seen
             .duration_since(now)
             .unwrap_or_else(|later| later.duration());
-        !found.is_dir && found.size == self.size && gap <= SEEN_SLACK
+        !found.is_dir && found.size == size && gap <= SEEN_SLACK
     }
 }
 
@@ -739,13 +747,33 @@ pub struct DragImageRequest {
 }
 
 /// What a Properties window shows that a folder listing does not have.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), derive(Copy))]
 pub struct FileDetails {
     /// Last access time.
     pub accessed: Option<SystemTime>,
     /// Space the file takes on disk (compressed or sparse files take less than their size, cloud
     /// files that are not on this device none). `None` when unknown.
     pub size_on_disk: Option<u64>,
+    /// Linux ownership, type and the text of a symlink, read from the link itself.
+    #[cfg(target_os = "linux")]
+    pub unix: Option<UnixFileDetails>,
+}
+
+/// Extra properties of a local Linux item. Absent on remote or unavailable paths.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnixFileDetails {
+    /// Only regular files can be previewed or hashed (opening a FIFO, for example, waits).
+    pub is_regular: bool,
+    /// User name with UID, or just UID if the user is unknown.
+    pub owner: String,
+    /// Group name with GID, or just GID if the group is unknown.
+    pub group: String,
+    /// Shared MIME type (including inode types for links and special files).
+    pub mime: String,
+    /// Exactly the path stored in a symlink, in Arke's lossless path encoding.
+    pub target: Option<PathBuf>,
 }
 
 /// A drive's label, file system and allocation unit.
@@ -780,6 +808,18 @@ pub struct PdfRender {
     pub pages: u32,
     /// The page.
     pub image: arke_core::thumbs::Thumbnail,
+}
+
+/// What extracting a drop of virtual files wrote (`windows/virtual_drop.rs`): the app reads it
+/// where it handles the drop, on every system.
+#[derive(Debug, Default)]
+pub struct Extraction {
+    /// The top-level items written, in the order the source listed them.
+    pub top: Vec<PathBuf>,
+    /// Cancelled before every item was written.
+    pub cancelled: bool,
+    /// The first item that couldn't be written, if any.
+    pub failed: Option<PlatformError>,
 }
 
 /// What the app's `Shell::cloud_scan` found for a folder.
