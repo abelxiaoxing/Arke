@@ -2,9 +2,8 @@
 //! of the Windows context menu the app already draws. Linux has no context menu every program
 //! adds to; what there is, and what Dolphin and GNOME Files show, is:
 //!
-//! - the actions of the applications that handle the file's type ("New Window", "Open as
-//!   Root"...), the default application's at the top, the others each under their name, with
-//!   "Open" in them;
+//! - the applications' actions that take the selected item, but not their ordinary launch
+//!   commands (those belong in "Open with");
 //! - KDE's service menus (`kio/servicemenus`), the "Actions" of Dolphin;
 //! - the scripts of GNOME Files' scripts folder, under "Scripts".
 //!
@@ -123,25 +122,30 @@ impl Building {
     }
 }
 
-/// The applications' actions: the default application's at the top, the others under their name
-/// with "Open" first.
+/// Additional actions for these targets. A MIME association by itself isn't a context action.
 fn applications(menu: &mut Building, mime: &str, dirs: &Dirs, locale: &str, targets: &[Target]) {
     let apps = desktop::applications_for(mime, dirs, locale, MOST_APPS);
-    for (index, app) in apps.iter().enumerate() {
+    for (index, app) in apps.into_iter().enumerate() {
         let mut rows: Vec<ShellMenuEntry> = Vec::new();
-        if index > 0
-            && let Ok(command) = app.command(targets)
-        {
-            rows.push(menu.add(&app.name, Some(Runnable::of(command))));
-        }
+        // Compare expanded commands, not translated names: desktop entries can also advertise
+        // their normal opener as an action. Most applications have no file actions to compare.
+        let opener = std::cell::LazyCell::new(|| app.command(targets).ok());
         for action in app.actions() {
-            let runnable = app.action_command(&action, targets).ok().map(Runnable::of);
-            rows.push(menu.add(&action.name, runnable));
+            let Ok(command) = app.action_command(&action, targets) else {
+                continue;
+            };
+            if opener.as_ref().is_some_and(|open| {
+                open.get_program() == command.get_program()
+                    && open.get_args().eq(command.get_args())
+            }) {
+                continue;
+            }
+            rows.push(menu.add(&action.name, Some(Runnable::of(command))));
         }
         if index == 0 {
             menu.entries.extend(rows);
         } else {
-            menu.submenu(app.name.clone(), rows);
+            menu.submenu(app.name, rows);
         }
     }
 }
@@ -319,4 +323,49 @@ pub(super) fn open_with(path: &Path) -> Vec<crate::explorer::OpenWithApp> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_launchers_stay_in_open_with_not_more_options() {
+        if !super::super::pipe::private_session(
+            module_path!(),
+            "folder_launchers_stay_in_open_with_not_more_options",
+        ) {
+            return;
+        }
+        let profile = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
+        let apps = profile.join("applications");
+        std::fs::create_dir(&apps).unwrap();
+        std::fs::write(
+            profile.join("mimeapps.list"),
+            "[Default Applications]\ninode/directory=files.desktop;viewer.desktop;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            apps.join("files.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Files\nMimeType=inode/directory;\n\
+             Exec=fixture-files --new-window %U\nActions=Window;Browse;\n\
+             [Desktop Action Window]\nName=New Window\nExec=fixture-files --new-window\n\
+             [Desktop Action Browse]\nName=Browse\nExec=fixture-files --new-window %u\n",
+        )
+        .unwrap();
+        std::fs::write(
+            apps.join("viewer.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Viewer\nMimeType=inode/directory;\nExec=viewer %f\n",
+        )
+        .unwrap();
+        let folder = profile.join("Selected folder");
+        std::fs::create_dir(&folder).unwrap();
+        for background in [false, true] {
+            let menu = read(std::slice::from_ref(&folder), background);
+            assert!(menu.entries.is_empty(), "{:?}", menu.entries);
+            release(menu.session);
+        }
+        let openers: Vec<_> = open_with(&folder).into_iter().map(|app| app.name).collect();
+        assert_eq!(openers, ["Files", "Viewer"]);
+    }
 }

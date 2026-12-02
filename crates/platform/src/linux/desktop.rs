@@ -668,16 +668,18 @@ impl Application {
         Some(Ini::parse(&text))
     }
 
-    /// The actions the entry offers beside opening (`Actions=` and `[Desktop Action …]` groups):
-    /// "New Window", "Open as Root"... Only those that take the file.
+    /// Actions declared in `Actions=` and `[Desktop Action …]` groups. These can include
+    /// launcher shortcuts such as "New Window" that don't take a target.
     pub fn actions(&self) -> Vec<Action> {
+        let locale = &self.locale;
+        let ids = self.entry.get_list("Actions", locale);
+        if ids.is_empty() {
+            return Vec::new();
+        }
         let Some(ini) = self.file_of() else {
             return Vec::new();
         };
-        let locale = &self.locale;
-        self.entry
-            .get_list("Actions", locale)
-            .into_iter()
+        ids.into_iter()
             .filter_map(|id| {
                 let group = ini.group(&format!("Desktop Action {id}"))?;
                 let name = group.get("Name", locale)?.trim().to_owned();
