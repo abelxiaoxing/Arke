@@ -24,7 +24,7 @@ thiserror.workspace = true
 # The temp folders of `test-support`
 tempfile = { workspace = true, optional = true }
 
-# Only the Windows layer exists so far (`windows.rs`); Linux and macOS will add theirs beside it.
+# The Windows layer (`windows.rs`); Linux needs nothing of its own beside the C library.
 [target.'cfg(windows)'.dependencies]
 windows-core.workspace = true
 # Packaged apps' manifests, for which items their context menu commands are for (#278)
@@ -123,6 +123,17 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# Linux: local time and the free space of a mount (`linux/time.rs`, `linux/mounts.rs`) are the C
+# library's; `file:` URLs for applications that take them (`linux/desktop.rs`).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+percent-encoding.workspace = true
+tempfile.workspace = true
+# The session bus: the desktop's portals (its "Open with" dialog).
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# The X11 clipboard (files as text/uri-list), the connection of Arke's own.
+x11rb = { version = "0.13.1", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
