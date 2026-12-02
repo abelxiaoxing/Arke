@@ -481,7 +481,7 @@ fn rename(path: &Path, new_name: &str) -> (Result<OpOutcome, ShellError>, Option
     let Some(parent) = path.parent() else {
         return (Err(ShellError::Io(io::Error::other("no folder"))), None);
     };
-    let target = parent.join(arke_core::name::decode(new_name).as_ref());
+    let target = parent.join(arke_core::name::decode(new_name));
     match fsops::rename_free(&path, &target) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (
             outcome(
@@ -535,7 +535,7 @@ fn rename_many(items: &[(PathBuf, String)]) -> (Result<OpOutcome, ShellError>, O
         let Some(parent) = path.parent() else {
             continue;
         };
-        let target = parent.join(arke_core::name::decode(new_name).as_ref());
+        let target = parent.join(arke_core::name::decode(new_name));
         if let Err(error) = fsops::rename_free(&path, &target) {
             failed.push(Failure { path, error });
         }
@@ -620,8 +620,7 @@ fn undo_inner(undo: &Undo, progress: Option<&Arc<OpProgress>>) -> Result<OpOutco
             let all = trash::list();
             let mut failed = Vec::new();
             for item in items {
-                let original =
-                    real(&item.parent).join(arke_core::name::decode(&item.name).as_ref());
+                let original = real(&item.parent).join(arke_core::name::decode(&item.name));
                 let found = all
                     .iter()
                     .find(|t| t.original == original && trash_id(t) == item.now);

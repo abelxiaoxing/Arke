@@ -18,6 +18,7 @@ use gpui::{
 use rust_i18n::t;
 
 use crate::a11y::A11yExt as _;
+use crate::controls::Button;
 use crate::net_dialog::{button, field, label};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme::{self, UiFont as _};
@@ -286,8 +287,8 @@ impl ShellPromptDialog {
 
     /// A conflict's choices: skip, merge (two folders), keep both, replace; and "for all".
     fn choices(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let choice = |id: &'static str, text: String, decision, primary: bool| {
-            button(id, text, primary)
+        let choice = |id: &'static str, text: String, decision, look| {
+            button(id, text, look)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose(decision, cx)))
         };
         let merge = self.both_dirs.then(|| {
@@ -295,7 +296,7 @@ impl ShellPromptDialog {
                 "shell-prompt-merge",
                 t!("prompt.conflict.merge").into_owned(),
                 Decision::Merge,
-                false,
+                Button::standard(),
             )
         });
         div()
@@ -322,20 +323,20 @@ impl ShellPromptDialog {
                         "shell-prompt-skip",
                         t!("prompt.conflict.skip").into_owned(),
                         Decision::Skip,
-                        false,
+                        Button::standard(),
                     ))
                     .children(merge)
                     .child(choice(
                         "shell-prompt-keep-both",
                         t!("prompt.conflict.keep_both").into_owned(),
                         Decision::KeepBoth,
-                        false,
+                        Button::standard(),
                     ))
                     .child(choice(
                         "shell-prompt-replace",
                         t!("prompt.conflict.replace").into_owned(),
                         Decision::Replace,
-                        true,
+                        Button::primary(),
                     )),
             )
     }
@@ -372,7 +373,7 @@ impl ShellPromptDialog {
                         button(
                             "shell-prompt-cancel",
                             t!("confirm.cancel").into_owned(),
-                            false,
+                            Button::standard(),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx))),
                     )
@@ -380,7 +381,7 @@ impl ShellPromptDialog {
                         button(
                             "shell-prompt-ok",
                             t!("prompt.password.ok").into_owned(),
-                            true,
+                            Button::primary(),
                         )
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.confirm(cx))),
                     ),
@@ -401,7 +402,7 @@ impl ShellPromptDialog {
             .max_h(theme::scaled_px(320.))
             .overflow_scroll()
             .children(apps.iter().enumerate().map(|(index, name)| {
-                button("shell-prompt-app", name.clone(), false).on_click(cx.listener(
+                button("shell-prompt-app", name.clone(), Button::standard()).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| this.answer(Answer::App(index, always), cx),
                 ))
             }))
