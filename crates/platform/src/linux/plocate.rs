@@ -189,10 +189,7 @@ mod tests {
                 })
             })
             .unwrap();
-            assert_eq!(
-                hits.into_iter().map(|h| h.path).collect::<Vec<_>>(),
-                [file.clone()]
-            );
+            assert!(hits.iter().map(|hit| &hit.path).eq([&file]), "{hits:?}");
         }
     }
 }

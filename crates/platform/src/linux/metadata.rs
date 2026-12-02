@@ -98,19 +98,20 @@ pub fn media_details(path: &Path) -> Option<arke_core::media_info::MediaDetails>
         ])
         .stdin(file)
         .stderr(Stdio::null());
-    // SAFETY: only kernel calls (no allocation or locks) between fork and exec. If a malformed
-    // input times out, killing the thumbnail host must also stop the decoder it started.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if u32::try_from(libc::getppid()) != Ok(parent) {
-                libc::_exit(1);
-            }
-            Ok(())
-        });
-    }
+    // A timed-out thumbnail host must not leave its decoder running.
+    let follow_parent = move || {
+        // SAFETY: PR_SET_PDEATHSIG takes a signal number, not a userspace pointer.
+        if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: getppid takes no arguments and has no memory preconditions.
+        if u32::try_from(unsafe { libc::getppid() }) != Ok(parent) {
+            return Err(std::io::Error::from_raw_os_error(libc::ECANCELED));
+        }
+        Ok(())
+    };
+    // SAFETY: between fork and exec this closure uses only syscalls and raw errno values.
+    unsafe { command.pre_exec(follow_parent) };
     let probe = command.output().ok()?;
     if !probe.status.success() {
         return None;
