@@ -129,7 +129,7 @@ package(arke-app) & (
     test(=tests::listing::missing_start_folder_shows_error_state) | test(=tests::listing::opened_files_carry_the_view_sort) | test(=tests::listing::opening_files_and_loading_places_run_off_ui_thread) | \
     test(=tests::listing::profile_folder_is_named_after_the_account) | test(=tests::network::remote_shell_passes_local_calls_through_and_keeps_servers_out) | test(=tests::network::server_lists_its_shares_and_up_returns_to_it) | \
     test(=tests::network::share_roots_are_never_changed) | test(=tests::path_bar::copy_as_path_and_the_path_bar_menu) | test(=tests::path_bar::path_bar_expands_environment_variables) | \
-    test(=tests::path_bar::path_bar_file_path_opens_file_and_selects_it) | test(=tests::path_bar::path_bar_suggests_folders) | test(=tests::path_bar::typing_a_command_in_the_path_bar_runs_it_here) | \
+    test(=tests::path_bar::path_bar_file_path_opens_file_and_selects_it) | test(=tests::path_bar::typing_a_command_in_the_path_bar_runs_it_here) | \
     test(=tests::place_names::a_mapped_drive_is_renamed_in_the_sidebar) | test(=tests::place_names::a_mapped_drive_is_renamed_on_home) | test(=tests::place_names::an_empty_name_restores_the_default) | \
     test(=tests::place_names::the_collapsed_sidebar_uses_the_name) | test(=tests::place_names::the_name_shows_wherever_the_drive_does) | test(=tests::popup_menus::a_plain_click_on_the_menus_delete_button_recycles) | \
     test(=tests::popup_menus::shift_click_on_the_menus_delete_button_asks_to_delete_permanently) | test(=tests::popup_menus::the_path_bar_folder_menu_closes_when_its_chevron_is_pressed_again) | test(=tests::popup_menus::the_path_bar_folder_menu_opens_under_the_bar_or_above_it) | \

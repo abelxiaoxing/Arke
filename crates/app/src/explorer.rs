@@ -4046,10 +4046,7 @@ impl Explorer {
             return;
         }
         let expanded = self.services.shell.expand_env(&text);
-        let base = self
-            .display_path()
-            .map_or_else(|| PathBuf::from("C:\\"), Path::to_path_buf);
-        if let Some(target) = arke_core::path::resolve_input(&base, &expanded) {
+        if let Some(target) = arke_core::path::resolve_input(self.path_input_base(), &expanded) {
             // Typed in a pinned tab: it may be a file, which shouldn't get a tab of its own.
             if self.locked_elsewhere(&target) {
                 self.locked_nav(target, Vec::new(), cx);

@@ -150,11 +150,11 @@ pub fn breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
                 out.push((label, acc.clone()));
             }
             Component::RootDir => {
-                acc.push("\\");
+                acc.push(comp.as_os_str());
                 if let Some(last) = out.last_mut() {
                     last.1.clone_from(&acc);
                 } else {
-                    out.push(("\\".into(), acc.clone()));
+                    out.push((std::path::MAIN_SEPARATOR_STR.into(), acc.clone()));
                 }
             }
             Component::Normal(name) => {
@@ -828,6 +828,19 @@ mod tests {
 #[cfg(all(test, not(windows)))]
 mod unix_tests {
     use super::*;
+
+    #[test]
+    fn unix_breadcrumbs_navigate_to_absolute_folders() {
+        let path = Path::new(r"/home/A\B");
+        assert_eq!(
+            breadcrumbs(path),
+            [
+                ("/".into(), PathBuf::from("/")),
+                ("home".into(), PathBuf::from("/home")),
+                (r"A\B".into(), path.to_owned()),
+            ]
+        );
+    }
 
     /// Unix compares paths by case: two folders that differ in case are two folders (each keeps
     /// its own view settings and tab), and a name that is no UTF-8 is keyed by its bytes.

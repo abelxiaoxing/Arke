@@ -24,8 +24,13 @@ fn path_bar_expands_environment_variables(cx: &mut TestAppContext) {
 #[gpui::test]
 fn path_bar_suggests_folders(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
+    let (base, docs, prefix, completed) = if cfg!(windows) {
+        (r"C:\p", r"C:\p\Docs", r"C:\p\do", r"C:\p\Docs\")
+    } else {
+        ("/p", "/p/Docs", "/p/do", "/p/Docs/")
+    };
     fs.insert_dir(
-        r"C:\p",
+        base,
         vec![
             dir("Docs"),
             dir("Downloads"),
@@ -33,19 +38,19 @@ fn path_bar_suggests_folders(cx: &mut TestAppContext) {
             file("do.txt", 1),
         ],
     );
-    fs.insert_many(r"C:\p\Docs", 1);
-    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\p");
-    wait_until(cx, &view, "load", loaded(r"C:\p"));
+    fs.insert_many(docs, 1);
+    let (view, cx) = setup(cx, fs, Arc::default(), base);
+    wait_until(cx, &view, "load", loaded(base));
     cx.simulate_keystrokes("ctrl-l");
     assert!(view.update(cx, |v, _| v.editing_path_for_test()));
-    cx.simulate_input(r"C:\p\do");
+    cx.simulate_input(prefix);
     wait_until(cx, &view, "suggestions", |v| {
         v.suggestion_names() == ["Docs", "Downloads"]
     });
     cx.simulate_keystrokes("down tab");
-    assert_eq!(view.update(cx, |v, cx| v.path_text(cx)), r"C:\p\Docs\");
+    assert_eq!(view.update(cx, |v, cx| v.path_text(cx)), completed);
     cx.simulate_keystrokes("enter");
-    wait_until(cx, &view, "go", loaded(r"C:\p\Docs"));
+    wait_until(cx, &view, "go", loaded(docs));
     assert!(view.update(cx, |v, _| !v.editing_path_for_test()));
 }
 
