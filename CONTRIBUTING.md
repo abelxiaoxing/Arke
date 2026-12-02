@@ -24,6 +24,13 @@ cargo lint                     # clippy with -D warnings
 cargo fmt --all
 ```
 
+On Linux the app builds with both display servers, and a plain `cargo build` stops at
+`arke-indexd` (Windows only): `cargo build -p arke-app --bin arke`, then `target/debug/arke`.
+`cargo nextest run --profile linux` skips the tests written against Windows paths (listed by name
+in `.config/nextest.toml`). [docs/linux.md](docs/linux.md) has the rest: the dependencies, the
+tar.gz, `tools/linux-smoke.sh` (the real window on an X server and on a Wayland compositor, with
+Fcitx5) and what is not ported yet.
+
 Tests run with [cargo-nextest](https://nexte.st) (`cargo install cargo-nextest --locked`).
 CI runs on pushes to `main` and on pull requests: fmt, [typos](https://github.com/crate-ci/typos)
 (spelling), [cargo-shear](https://github.com/Boshen/cargo-shear) (unused dependencies), clippy,
@@ -65,10 +72,10 @@ Ground rules for the code:
 - Tests must not touch real user files; use `FakeFs` or a temp directory made with the `tempfile` crate (`tempfile::tempdir()`, deleted on drop, also when a test panics), not a name of your own under `%TEMP%`.
 - Files under `%APPDATA%\Arke` and `%LOCALAPPDATA%\Arke` are located only through `crates/platform/src/paths.rs`.
 - Calls into the operating system go in `crates/platform` (arke-platform), one module per system
-  (`windows` so far). It never depends on arke-app or GPUI: what it needs of the app (settings,
+  (`windows`, `linux`). It never depends on arke-app or GPUI: what it needs of the app (settings,
   translated words, the version) is passed in, and the text users see for its errors is the app's
   (`crates/app/src/shell.rs`). Only the glue that needs the app stays in
-  `crates/app/src/platform/`.
+  `crates/app/src/platform/` (`windows.rs` and `windows/`, `linux.rs` and `linux/`).
 - `render` only draws: no system calls, no file writes, and no copy of the state built only to
   compare it with the last frame's (compare a revision or the fields in place).
 - Buttons, switches, checkboxes, cards, menu rows and dialog buttons come from
