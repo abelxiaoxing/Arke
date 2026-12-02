@@ -9,8 +9,9 @@ use crate::prefs::ViewColumn;
 use crate::settings::{ColumnViewWidths, SettingsStore};
 
 const LONG: &str = "a folder with a rather long name that never fits";
+const COLUMN_FOLDER: &str = if cfg!(windows) { r"C:\m\one" } else { "/m/one" };
 
-/// `C:\m\one` in the column view, in a window wide enough for the preview. In a workspace, so the
+/// The `one` folder in the column view, in a window wide enough for the preview. In a workspace, so the
 /// pane sits beside the sidebar as in the app (the widths add up to the window's).
 fn open_columns(
     cx: &mut TestAppContext,
@@ -27,15 +28,19 @@ fn open_columns_with(
     preview: bool,
 ) -> (Entity<Explorer>, &mut VisualTestContext) {
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\m", vec![dir("one"), dir(LONG), file("b.txt", 1)]);
+    let one = Path::new(COLUMN_FOLDER);
+    fs.insert_dir(
+        one.parent().unwrap(),
+        vec![dir("one"), dir(LONG), file("b.txt", 1)],
+    );
     let inner = current.iter().any(|e| &*e.name == "inner");
-    fs.insert_dir(r"C:\m\one", current);
+    fs.insert_dir(one, current);
     if inner {
-        fs.insert_dir(r"C:\m\one\inner", vec![]);
+        fs.insert_dir(one.join("inner"), vec![]);
     }
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\m\one");
+    let (ws, cx) = setup_workspace(cx, fs, COLUMN_FOLDER);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\m\one"));
+    wait_until(cx, &view, "load", loaded(COLUMN_FOLDER));
     cx.simulate_resize(gpui::size(px(1800.), px(800.)));
     set_preview(cx, preview);
     cx.dispatch_action(crate::explorer::ViewColumns);
@@ -832,9 +837,15 @@ fn the_column_view_works_with_two_columns(cx: &mut TestAppContext) {
     view.update(cx, |v, cx| v.select_index(0, cx));
     cx.run_until_parked();
     cx.simulate_keystrokes("right");
-    wait_until(cx, &view, "enter the folder", loaded(r"C:\m\one\inner"));
+    let inner = Path::new(COLUMN_FOLDER).join("inner");
+    wait_until(
+        cx,
+        &view,
+        "enter the folder",
+        loaded(inner.to_str().unwrap()),
+    );
     cx.simulate_keystrokes("left");
-    wait_until(cx, &view, "back up", loaded(r"C:\m\one"));
+    wait_until(cx, &view, "back up", loaded(COLUMN_FOLDER));
 }
 
 /// #649: the toggle's state is the setting, so it persists and the Preview button (which draws

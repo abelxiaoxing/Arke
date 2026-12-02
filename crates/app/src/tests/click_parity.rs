@@ -225,13 +225,14 @@ fn single_click_mode_launches_a_file_once_per_run(cx: &mut TestAppContext) {
 fn ctrl_middle_click_opens_a_folder_tab_in_front(cx: &mut TestAppContext) {
     single_click(false);
     let fs = FakeFs::new();
-    fs.insert_dir(r"C:\t", vec![dir("a"), dir("b")]);
+    let root = if cfg!(windows) { r"C:\t" } else { "/t" };
+    fs.insert_dir(root, vec![dir("a"), dir("b")]);
     for name in ["a", "b"] {
-        fs.insert_many(format!(r"C:\t\{name}"), 1);
+        fs.insert_many(Path::new(root).join(name), 1);
     }
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
+    let (ws, cx) = setup_workspace(cx, fs, root);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    wait_until(cx, &view, "load", loaded(root));
     cx.run_until_parked();
     let (bounds, row) = view.update(cx, |v, _| (v.list_bounds_for_test(), v.row_height()));
     let at = |n: f32| point(bounds.left() + px(60.), bounds.top() + row * (n + 0.5));
@@ -270,7 +271,7 @@ fn ctrl_middle_click_opens_a_folder_tab_in_front(cx: &mut TestAppContext) {
     assert_eq!(tabs, 3);
     assert_eq!(
         ws.update(cx, |ws, cx| tab_paths(ws, cx)[active].clone()),
-        Some(PathBuf::from(r"C:\t\b")),
+        Some(Path::new(root).join("b")),
         "Ctrl+middle click switches to the new tab"
     );
 }

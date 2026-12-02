@@ -251,7 +251,12 @@ fn the_keyboard_walk_skips_the_hidden_favorites_not_the_hidden_home(cx: &mut Tes
 #[gpui::test]
 fn the_keyboard_walk_meets_the_favorites_heading_before_its_tiles(cx: &mut TestAppContext) {
     use crate::settings::SidebarSection;
-    let (ws, cx) = window(cx);
+    let music = if cfg!(windows) { r"C:\music" } else { "/music" };
+    let fs = FakeFs::new();
+    fs.insert_many(music, 1);
+    let (ws, cx) = setup_workspace(cx, fs, music);
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "load", loaded(music));
     let set = |cx: &mut VisualTestContext, f: Box<dyn FnOnce(&mut crate::settings::Settings)>| {
         cx.update(|_, cx| {
             crate::settings::SettingsStore::global(cx).update(cx, |s, cx| s.update(f, cx));
@@ -260,10 +265,10 @@ fn the_keyboard_walk_meets_the_favorites_heading_before_its_tiles(cx: &mut TestA
     };
     set(
         cx,
-        Box::new(|st| st.favorites = Some(vec![PathBuf::from(r"C:\music")])),
+        Box::new(move |st| st.favorites = Some(vec![PathBuf::from(music)])),
     );
     let heading = "section-pin-list-label".to_owned();
-    let tile = r"tile-C:\music".to_owned();
+    let tile = format!("tile-{music}");
     let walked = walk_down(&ws, cx);
     let at = |name: &String| walked.iter().position(|w| w == name);
     assert!(

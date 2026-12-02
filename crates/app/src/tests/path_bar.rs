@@ -179,11 +179,16 @@ fn typing_a_command_in_the_path_bar_runs_it_here(cx: &mut TestAppContext) {
 #[gpui::test]
 fn home_has_the_path_bar(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
-    fs.insert_many(r"C:\t", 1);
-    fs.insert_many(r"C:\Work\Reports", 2);
-    let (ws, cx) = setup_workspace(cx, fs, r"C:\t");
+    let (start, partial, reports) = if cfg!(windows) {
+        (r"C:\t", r"C:\Wo", r"C:\Work\Reports")
+    } else {
+        ("/t", "/Wo", "/Work/Reports")
+    };
+    fs.insert_many(start, 1);
+    fs.insert_many(reports, 2);
+    let (ws, cx) = setup_workspace(cx, fs, start);
     let view = ws.update(cx, |ws, _| ws.active_view().clone());
-    wait_until(cx, &view, "load", loaded(r"C:\t"));
+    wait_until(cx, &view, "load", loaded(start));
     let refresh = |cx: &mut VisualTestContext| {
         for _ in 0..3 {
             cx.update(|window, _| window.refresh());
@@ -220,7 +225,7 @@ fn home_has_the_path_bar(cx: &mut TestAppContext) {
     assert_eq!(page(cx), home, "Home stays");
 
     // Esc: back to Home with the keyboard, nothing opened.
-    cx.simulate_input(r"C:\Wo");
+    cx.simulate_input(partial);
     cx.simulate_keystrokes("escape");
     refresh(cx);
     assert!(!editing(cx));
@@ -228,7 +233,7 @@ fn home_has_the_path_bar(cx: &mut TestAppContext) {
     assert_eq!(stop(cx), "list0", "the keyboard is back on Home");
     assert_eq!(
         view.update(cx, |v, _| v.current_path().map(Path::to_path_buf)),
-        Some(PathBuf::from(r"C:\t")),
+        Some(PathBuf::from(start)),
         "the folder under Home is as it was"
     );
 
@@ -246,9 +251,9 @@ fn home_has_the_path_bar(cx: &mut TestAppContext) {
 
     // A path typed and Enter: the folder opens in this tab and Home gives way.
     cx.simulate_keystrokes("ctrl-l");
-    cx.simulate_input(r"C:\Work\Reports");
+    cx.simulate_input(reports);
     cx.simulate_keystrokes("enter");
-    wait_until(cx, &view, "the typed folder", loaded(r"C:\Work\Reports"));
+    wait_until(cx, &view, "the typed folder", loaded(reports));
     refresh(cx);
     assert_eq!(page(cx), None, "Home gave way");
     assert_eq!(
