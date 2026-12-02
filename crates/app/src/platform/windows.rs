@@ -55,6 +55,7 @@ pub(crate) use arke_platform::windows::{long_tempdir, set_file_times};
 use crate::shell::WindowRef;
 use crate::shell::{
     ClipboardFiles, CloudPin, FileOp, KnownFolder, OpOutcome, Place, PlaceKind, Shell, ShellError,
+    ShellMenuLoad,
 };
 
 const DRIVE_REMOVABLE: u32 = 2;
@@ -1176,8 +1177,12 @@ impl Shell for WinShell {
         crate::shell_host::query(paths, background, extended)
     }
 
-    fn shell_menu_prefetch(&self) -> bool {
-        crate::shell_host::isolated()
+    fn shell_menu_load(&self) -> ShellMenuLoad {
+        if crate::shell_host::isolated() {
+            ShellMenuLoad::Prefetch
+        } else {
+            ShellMenuLoad::OnDemand
+        }
     }
 
     fn invoke_shell_menu(

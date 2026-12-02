@@ -45,7 +45,7 @@ use crate::assets::Icon;
 use crate::media::MenuIcon;
 use crate::settings::SettingsStore;
 use crate::shell::Access;
-use crate::shell::{OpProgress, ShellMenu, ShellMenuEntry};
+use crate::shell::{OpProgress, ShellMenu, ShellMenuEntry, ShellMenuLoad};
 
 mod lazy;
 mod parts;
@@ -375,6 +375,9 @@ pub(crate) enum MenuEntry {
     /// the Windows 11 menu.
     Actions(Vec<MenuItem>),
     Separator,
+    /// An optional shell row or its separator. No height, key or accessibility node;
+    /// native popup paths and pending hover callbacks keep their row indices.
+    Reserved,
 }
 
 impl MenuEntry {
@@ -383,7 +386,18 @@ impl MenuEntry {
             Self::Item(i) => i.enabled,
             Self::Submenu { enabled, .. } => *enabled,
             // Icon buttons are mouse-only; the keyboard has Ctrl+X, Ctrl+C, F2, Delete and "New".
-            Self::Actions(_) | Self::Separator => false,
+            Self::Actions(_) | Self::Separator | Self::Reserved => false,
+        }
+    }
+
+    /// Whether a complete desktop menu has a command reachable through this row.
+    fn has_command(&self) -> bool {
+        match self {
+            Self::Item(i) => i.enabled,
+            Self::Submenu {
+                enabled, children, ..
+            } => *enabled && children.iter().any(Self::has_command),
+            Self::Actions(_) | Self::Separator | Self::Reserved => false,
         }
     }
 
@@ -391,7 +405,7 @@ impl MenuEntry {
         match self {
             Self::Item(i) => i.icon.is_some() || i.glyph.is_some() || i.checked,
             Self::Submenu { icon, glyph, .. } => icon.is_some() || glyph.is_some(),
-            Self::Actions(_) | Self::Separator => false,
+            Self::Actions(_) | Self::Separator | Self::Reserved => false,
         }
     }
 
@@ -767,7 +781,7 @@ fn add_rows(entries: &mut Vec<MenuEntry>, added: Vec<MenuEntry>) {
     let key = |entry: &MenuEntry| match entry {
         MenuEntry::Item(row) => row.access.map(|a| a.key.to_ascii_lowercase()),
         MenuEntry::Submenu { access, .. } => access.map(|a| a.key.to_ascii_lowercase()),
-        MenuEntry::Actions(_) | MenuEntry::Separator => None,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => None,
     };
     for mut entry in added {
         if let Some(mine) = key(&entry)
@@ -776,7 +790,7 @@ fn add_rows(entries: &mut Vec<MenuEntry>, added: Vec<MenuEntry>) {
             match &mut entry {
                 MenuEntry::Item(row) => row.access = None,
                 MenuEntry::Submenu { access, .. } => *access = None,
-                MenuEntry::Actions(_) | MenuEntry::Separator => {}
+                MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => {}
             }
         }
         entries.push(entry);
@@ -1042,6 +1056,36 @@ impl ContextMenu {
             hover_task: None,
             pointer_moved: false,
         }
+    }
+
+    /// Keep the other rows usable while desktop actions load. Omit the separator too if
+    /// the missing row would leave two together, or one at either end.
+    fn reserve_more_options(&mut self, slot: usize) {
+        self.entries[slot] = MenuEntry::Reserved;
+        let extra = if slot == 0 {
+            Some(1)
+        } else if self
+            .entries
+            .get(slot + 1)
+            .is_none_or(|next| matches!(next, MenuEntry::Separator))
+        {
+            Some(slot - 1)
+        } else {
+            None
+        };
+        if let Some(row @ MenuEntry::Separator) = extra.and_then(|ix| self.entries.get_mut(ix)) {
+            *row = MenuEntry::Reserved;
+        }
+    }
+
+    fn show_reserved_options(&mut self, slot: usize) {
+        let end = (slot + 2).min(self.entries.len());
+        for row in &mut self.entries[slot.saturating_sub(1)..end] {
+            if matches!(row, MenuEntry::Reserved) {
+                *row = MenuEntry::Separator;
+            }
+        }
+        self.entries[slot] = more_options();
     }
 
     /// The scroll handle of `level`, made on first use.
@@ -1323,18 +1367,21 @@ impl ContextMenu {
     pub(crate) fn labels_at(&self, level: usize) -> Vec<String> {
         self.level(level)
             .iter()
-            .map(|e| match e {
-                MenuEntry::Item(i) => i.label.to_string(),
-                MenuEntry::Submenu { label, .. } => format!("{label} ›"),
-                MenuEntry::Actions(items) => format!(
-                    "[{}]",
-                    items
-                        .iter()
-                        .map(|i| i.label.to_string())
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                ),
-                MenuEntry::Separator => "—".into(),
+            .filter_map(|e| {
+                Some(match e {
+                    MenuEntry::Item(i) => i.label.to_string(),
+                    MenuEntry::Submenu { label, .. } => format!("{label} ›"),
+                    MenuEntry::Actions(items) => format!(
+                        "[{}]",
+                        items
+                            .iter()
+                            .map(|i| i.label.to_string())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    ),
+                    MenuEntry::Separator => "—".into(),
+                    MenuEntry::Reserved => return None,
+                })
             })
             .collect()
     }
@@ -1744,7 +1791,7 @@ impl Explorer {
         if let Some(early) = self.context_menu.early.take() {
             self.drop_early_menu(early);
         }
-        if !self.services.shell.shell_menu_prefetch() {
+        if self.services.shell.shell_menu_load() != ShellMenuLoad::Prefetch {
             return;
         }
         let menu = self.make_context_menu(Point::default(), shift, cx);
@@ -1897,17 +1944,34 @@ impl Explorer {
         // Shift held, as File Explorer: the Windows menu includes commands registered to show
         // only then (#272).
         menu.extended = extended;
-        menu.shell_slot = menu
+        self.prepare_more_options(&mut menu, cx);
+        menu
+    }
+
+    /// Only ask for a shell menu if its row survived the user's settings and remote filtering.
+    fn prepare_more_options(&self, menu: &mut ContextMenu, cx: &mut Context<Self>) {
+        let Some(slot) = menu
             .entries
             .iter()
-            .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }));
-        if menu.shell_slot.is_some() && self.services.shell.shell_menu_prefetch() {
-            self.request_shell_menu(&mut menu);
-            if let Some(request) = menu.shell_request {
-                self.request_menu_parts(&mut menu, request, cx);
-            }
+            .position(|e| matches!(e, MenuEntry::Submenu { shell: true, .. }))
+        else {
+            return;
+        };
+        menu.shell_slot = Some(slot);
+        let load = self.services.shell.shell_menu_load();
+        if load == ShellMenuLoad::WhenAvailable {
+            menu.reserve_more_options(slot);
+        } else if let MenuEntry::Submenu { children, .. } = &mut menu.entries[slot] {
+            children.push(placeholder(t!("menu.loading")));
         }
-        menu
+        if load != ShellMenuLoad::OnDemand {
+            self.request_shell_menu(menu);
+        }
+        if load == ShellMenuLoad::Prefetch
+            && let Some(request) = menu.shell_request
+        {
+            self.request_menu_parts(menu, request, cx);
+        }
     }
 
     /// Shows `menu`, opened in `window`: its levels open in windows of their own owned by it
@@ -3373,18 +3437,28 @@ impl Explorer {
         };
         menu.shell_request = None;
         menu.whole_request = Some(request);
+        let reserved = menu
+            .shell_slot
+            .filter(|&slot| matches!(menu.entries[slot], MenuEntry::Reserved));
         let hint = !SettingsStore::global(cx).read(cx).settings.pin_hint_seen;
         let mut filling = Vec::new();
         let children = match result {
             Ok(shell_menu) => {
                 filling = shell_menu.filling.iter().map(|(ix, _)| *ix).collect();
                 menu.left_filling.clone_from(&filling);
-                menu.shell_session = Some(shell_menu.session);
                 menu.whole_partial = shell_menu.partial;
                 let entries: Vec<MenuEntry> = without_duplicates(shell_menu.entries, &menu.entries)
                     .into_iter()
                     .map(|e| MenuEntry::from_shell_in(e, &[], None))
                     .collect();
+                if let Some(slot) = reserved {
+                    if !entries.iter().any(MenuEntry::has_command) {
+                        self.services.shell.release_shell_menu(shell_menu.session);
+                        return;
+                    }
+                    menu.show_reserved_options(slot);
+                }
+                menu.shell_session = Some(shell_menu.session);
                 if entries.is_empty() {
                     vec![placeholder(t!("menu.no_more_options"))]
                 } else if hint {
@@ -3396,6 +3470,10 @@ impl Explorer {
                 } else {
                     entries
                 }
+            }
+            Err(e) if reserved.is_some() => {
+                log::warn!("could not read desktop actions: {e}");
+                return;
             }
             Err(e) => vec![error_line(t!("menu.load_failed", error = e))],
         };
@@ -4347,6 +4425,9 @@ impl Explorer {
         pinned: &[String],
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if matches!(entry, MenuEntry::Reserved) {
+            return div().size_0().into_any_element();
+        }
         if let MenuEntry::Actions(items) = entry {
             return Self::render_action_row(menu, level, items, cx);
         }
@@ -4566,7 +4647,7 @@ fn menu_a11y_items(menu: &ContextMenu) -> Vec<AnyElement> {
 impl RowParts {
     fn of(entry: &MenuEntry) -> Option<Self> {
         match entry {
-            MenuEntry::Separator | MenuEntry::Actions(_) => None,
+            MenuEntry::Separator | MenuEntry::Actions(_) | MenuEntry::Reserved => None,
             MenuEntry::Item(it) => Some(Self {
                 label: it.label.clone(),
                 access: it.access,
@@ -4642,6 +4723,9 @@ const EXPLORER_ONLY_VERBS: &[&str] = &["pintostartscreen", "unpinfromstartscreen
 /// run. Only the top level is filtered.
 fn without_duplicates(shell: Vec<ShellMenuEntry>, ours: &[MenuEntry]) -> Vec<ShellMenuEntry> {
     use MenuCommand as C;
+    if shell.is_empty() {
+        return shell;
+    }
     let verbs: Vec<&str> = ours
         .iter()
         // The icon button row holds Arke commands too.
@@ -4712,7 +4796,7 @@ fn pref_key(entry: &MenuEntry) -> Option<&'static str> {
         MenuEntry::Submenu { shell: true, .. } => Some("more_options"),
         // "New" is a basic entry: always shown.
         MenuEntry::Submenu { key, .. } => (*key).filter(|k| *k != "new"),
-        MenuEntry::Actions(_) | MenuEntry::Separator => None,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => None,
     }
 }
 
@@ -4762,7 +4846,7 @@ pub(crate) fn remote_menu(entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
         .filter(|e| match e {
             MenuEntry::Item(item) => !local_only(&item.command),
             MenuEntry::Submenu { shell, .. } => !shell,
-            MenuEntry::Actions(_) | MenuEntry::Separator => true,
+            MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => true,
         })
         .collect();
     hide_entries(kept, &[])
@@ -4847,7 +4931,7 @@ fn remember_pin(key: &str, entry: &MenuEntry) {
     let (icon, submenu) = match entry {
         MenuEntry::Item(item) => (item.icon.as_ref().map(MenuIcon::original), false),
         MenuEntry::Submenu { icon, .. } => (icon.as_ref().map(MenuIcon::original), true),
-        MenuEntry::Actions(_) | MenuEntry::Separator => return,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => return,
     };
     crate::menu_pin_looks::remember(key, icon, submenu);
 }
@@ -4902,7 +4986,7 @@ fn entry_pin(entry: &MenuEntry) -> Option<&str> {
     match entry {
         MenuEntry::Item(item) => item.pin.as_deref(),
         MenuEntry::Submenu { pin, .. } => pin.as_deref(),
-        MenuEntry::Actions(_) | MenuEntry::Separator => None,
+        MenuEntry::Actions(_) | MenuEntry::Separator | MenuEntry::Reserved => None,
     }
 }
 
@@ -4957,7 +5041,7 @@ fn more_options() -> MenuEntry {
         enabled: true,
         icon: None,
         glyph: None,
-        children: vec![placeholder(t!("menu.loading"))],
+        children: Vec::new(),
         shell: true,
         lazy: None,
         key: None,

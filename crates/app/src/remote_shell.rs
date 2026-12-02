@@ -28,7 +28,7 @@ use crate::shell::WindowRef;
 use crate::shell::{
     ClipboardFiles, CloudPin, CloudScan, DragImage, DragImageRequest, DragOutEnd, FileOp, Found,
     ItemFailure, Landing, NetConnect, OpOutcome, OpProgress, PdfRender, PickRequest, Place, Placed,
-    RecycledItem, Seen, SettledOp, Shell, ShellError, ShellMenu, Undo,
+    RecycledItem, Seen, SettledOp, Shell, ShellError, ShellMenu, ShellMenuLoad, Undo,
 };
 
 /// Largest file opened from a server (it is downloaded first).
@@ -1299,8 +1299,8 @@ impl Shell for RemoteShell {
         }
         self.inner.shell_menu(paths, background, extended)
     }
-    fn shell_menu_prefetch(&self) -> bool {
-        self.inner.shell_menu_prefetch()
+    fn shell_menu_load(&self) -> ShellMenuLoad {
+        self.inner.shell_menu_load()
     }
     fn invoke_shell_menu(
         &self,

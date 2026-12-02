@@ -36,7 +36,7 @@ use rust_i18n::t;
 
 use crate::shell::{
     ClipboardFiles, FileDetails, FileOp, KnownFolder, OpOutcome, Place, PlaceKind, Shell,
-    ShellError, VolumeInfo,
+    ShellError, ShellMenuLoad, VolumeInfo,
 };
 
 use arke_platform::linux::clipboard;
@@ -585,9 +585,8 @@ impl Shell for LinuxShell {
         Ok(menu::read(paths, background))
     }
 
-    fn shell_menu_prefetch(&self) -> bool {
-        // The desktop's files are read in a moment; nothing to read early.
-        false
+    fn shell_menu_load(&self) -> ShellMenuLoad {
+        ShellMenuLoad::WhenAvailable
     }
 
     fn invoke_shell_menu(
@@ -1104,7 +1103,6 @@ mod tests {
             .unwrap();
         assert!(read.entries.is_empty(), "{:?}", read.entries);
         shell.release_shell_menu(read.session);
-        assert!(!shell.shell_menu_prefetch());
         assert!(shell.run_in("", nowhere).is_err());
         assert_eq!(shell.file_details(nowhere), FileDetails::default());
         // The root file system is a volume, with its kind, a name and its block size.

@@ -71,6 +71,100 @@ fn background_menu_new_text_file_and_more_options(cx: &mut TestAppContext) {
     );
 }
 
+/// An optional desktop submenu has no row or separator while loading, or after an empty read.
+/// A new menu for a different selection can still acquire and run its own action.
+#[gpui::test]
+fn more_options_appears_only_for_applicable_desktop_actions(cx: &mut TestAppContext) {
+    use crate::shell::ShellMenuEntry;
+    let fs = FakeFs::new();
+    let dir = if cfg!(windows) { r"C:\work" } else { "/work" };
+    fs.insert_dir(dir, vec![file("report.txt", 1)]);
+    let (release, gate) = flume::unbounded();
+    let shell = Arc::new(FakeShell {
+        optional_menu: true,
+        menu_gate: Mutex::new(Some(gate)),
+        ..FakeShell::default()
+    });
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), dir);
+    wait_until(cx, &view, "load", loaded(dir));
+    let more = format!("{} ›", t!("menu.more_options"));
+    let settled = |v: &Explorer| {
+        v.context_menu
+            .open
+            .as_ref()
+            .is_some_and(|m| m.shell_state().0)
+    };
+    right_click(&view, cx, None);
+    let before = menu_labels(&view, cx).unwrap();
+    assert!(!before.contains(&more));
+    assert!(before.iter().any(|row| row == &*t!("menu.refresh")));
+    assert!(before.last().is_none_or(|row| row != "—"));
+    release.send(()).unwrap();
+    wait_until(cx, &view, "empty background menu", settled);
+    assert_eq!(menu_labels(&view, cx).unwrap(), before);
+    cx.simulate_keystrokes("end right");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.context_menu.open.as_ref().unwrap().depth()),
+        0
+    );
+    cx.simulate_keystrokes("escape");
+
+    shell.extra_menu.lock().push(ShellMenuEntry::Submenu {
+        label: "Unavailable tools".into(),
+        enabled: true,
+        access: None,
+        icon: None,
+        children: Vec::new(),
+        lazy: None,
+    });
+    right_click(&view, cx, Some(0));
+    release.send(()).unwrap();
+    wait_until(cx, &view, "group with no commands", settled);
+    assert!(!menu_labels(&view, cx).unwrap().contains(&more));
+    cx.simulate_keystrokes("escape");
+
+    // More options was moved above Open. A late result must not steal its highlight.
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(
+                |st| st.menu_order = vec!["more_options".into(), "open".into()],
+                cx,
+            );
+        });
+    });
+    shell.extra_menu.lock().clear();
+    shell.extra_menu.lock().push(ShellMenuEntry::Item {
+        id: 42,
+        label: "Check digest".into(),
+        verb: None,
+        access: None,
+        enabled: true,
+        default: false,
+        checked: false,
+        icon: None,
+    });
+    right_click(&view, cx, Some(0));
+    let pending = menu_labels(&view, cx).unwrap();
+    assert!(!pending.contains(&more));
+    assert!(!pending.windows(2).any(|rows| rows == ["—", "—"]));
+    assert!(pending.first().is_none_or(|row| row != "—"));
+    cx.simulate_keystrokes("home");
+    release.send(()).unwrap();
+    wait_until(cx, &view, "file action discovered", settled);
+    let session = view.read_with(cx, |v, _| {
+        let menu = v.context_menu.open.as_ref().unwrap();
+        let rows = menu.labels();
+        assert_eq!(rows.first(), Some(&more));
+        assert_eq!(rows[menu.highlighted_for_test().unwrap()], t!("menu.open"));
+        menu.shell_state().1.unwrap()
+    });
+    cx.simulate_keystrokes("home right enter");
+    wait_shell("selected file action", || {
+        !shell.shell_invoked.lock().is_empty()
+    });
+    assert_eq!(*shell.shell_invoked.lock(), [(session, 42)]);
+}
+
 /// Shortcuts to folders open inside Arke; shortcuts to files go to the default app. The menu has
 /// "Open file location" (select the target in its folder) and "Open with...".
 #[gpui::test]

@@ -25,6 +25,7 @@ use crate::media::{MediaKey, MediaKind};
 use crate::shell::WindowRef;
 use crate::shell::{
     ClipboardFiles, FileOp, KnownFolder, OpOutcome, Place, PlaceKind, Shell, ShellError,
+    ShellMenuLoad,
 };
 use crate::workspace::{CloseTab, NewTab, Workspace};
 
@@ -301,6 +302,8 @@ struct FakeShell {
     background_menus: Mutex<Vec<Vec<PathBuf>>>,
     /// Each menu read gets a new session, starting at 7.
     shell_sessions: std::sync::atomic::AtomicU64,
+    /// Offer only `extra_menu`, as a desktop that may have no actions for the selection.
+    optional_menu: bool,
     /// While set, reading the whole Windows menu waits for a message on it (a slow menu).
     menu_gate: Mutex<Option<flume::Receiver<()>>>,
     /// Whether each whole Windows menu read asked for Shift's extra commands.
@@ -1017,6 +1020,14 @@ impl Shell for FakeShell {
         self.is_local_disk(path)
     }
 
+    fn shell_menu_load(&self) -> ShellMenuLoad {
+        if self.optional_menu {
+            ShellMenuLoad::WhenAvailable
+        } else {
+            ShellMenuLoad::Prefetch
+        }
+    }
+
     fn shell_menu(
         &self,
         paths: &[PathBuf],
@@ -1051,22 +1062,26 @@ impl Shell for FakeShell {
         let item = |id, label: &str| verb_item(id, label, None);
         // "Open" and "Copy" duplicate Arke's own items (matched by verb), so they're dropped
         // along with the extra separator.
-        let mut entries = vec![
-            verb_item(4, "Open", Some("open")),
-            E::Separator,
-            item(1, "Compress with 7-Zip"),
-            E::Separator,
-            E::Submenu {
-                access: None,
-                label: "Send to".into(),
-                enabled: true,
-                icon: None,
-                children: vec![item(2, "Desktop"), item(3, "Mail recipient")],
-                lazy: None,
-            },
-            E::Separator,
-            verb_item(5, "Copy", Some("Copy")),
-        ];
+        let mut entries = if self.optional_menu {
+            Vec::new()
+        } else {
+            vec![
+                verb_item(4, "Open", Some("open")),
+                E::Separator,
+                item(1, "Compress with 7-Zip"),
+                E::Separator,
+                E::Submenu {
+                    access: None,
+                    label: "Send to".into(),
+                    enabled: true,
+                    icon: None,
+                    children: vec![item(2, "Desktop"), item(3, "Mail recipient")],
+                    lazy: None,
+                },
+                E::Separator,
+                verb_item(5, "Copy", Some("Copy")),
+            ]
+        };
         entries.extend(self.extra_menu.lock().iter().cloned());
         entries.extend(
             self.lazy_submenus

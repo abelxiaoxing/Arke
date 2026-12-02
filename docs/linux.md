@@ -82,8 +82,9 @@ checksummed candidate tarball; neither requires publishing a release.
   type. We do not use `OpenURI(ask)` for this: on some compositors the request is accepted
   but no chooser appears. **More options** lists desktop actions that take the selected item
   and do something other than open it normally, plus installed Dolphin service menus and
-  Nautilus scripts. Ordinary application launchers stay under **Open with**. **Show in the
-  file manager** explicitly asks the desktop to reveal the item (`org.freedesktop.FileManager1.ShowItems`).
+  Nautilus scripts. If none apply, **More options** is omitted. Ordinary application
+  launchers stay under **Open with**. **Show in the file manager** explicitly asks the
+  desktop to reveal the item (`org.freedesktop.FileManager1.ShowItems`).
   The **Open folders in Arke** switch changes the user's MIME defaults, retaining alternatives.
 
 ## Session integration
