@@ -98,9 +98,8 @@ jobs:
 
   # These crates keep their Windows code behind `#[cfg(windows)]`, so they must still build on
   # Linux: Windows-only code slipping into shared code turns this red long before a Linux or
-  # macOS port would trip over it (docs/architecture.md). Not checked yet: the app (its build
-  # script stops on other systems), arke-ui (GPUI needs the desktop libraries there) and
-  # arke-indexd (NTFS only).
+  # macOS port would trip over it (docs/architecture.md). Not checked here: the app (the job
+  # below), arke-ui (same) and arke-indexd (NTFS only).
   portable:
     name: portable crates (linux)
     needs: changes
@@ -118,6 +117,127 @@ jobs:
         run: >
           cargo check --locked -p arke-core -p arke-formats -p arke-notes -p arke-remote
           -p arke-platform
+
+  # Linux: the app builds there with both display servers (docs/linux.md). The checks that mean
+  # something on a system the Windows shell isn't on: the build, the lints of every crate that
+  # builds there (arke-indexd is NTFS only), the tests not written against Windows (the `linux`
+  # nextest profile), and the real binary starting on an X server (Xvfb) and on a Wayland
+  # compositor (sway, headless), each typing a Chinese folder name through Fcitx5 into the
+  # address bar (tools/linux-smoke.sh).
+  linux-app:
+    name: linux app (build · lint · tests · smoke)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-app
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest
+      # The libraries GPUI is built against, and the desktop pieces of the smoke test: an X
+      # server, a Wayland compositor, Fcitx5 with its XIM and Wayland modules and the pinyin
+      # engine, and the tools that type and screenshot.
+      - name: Native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libfontconfig1-dev libfreetype6-dev libx11-xcb-dev \
+            libxext-dev libx11-dev libgl1-mesa-dev libegl-mesa0 \
+            libvulkan-dev mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-xkb1 \
+            libbsd0 fontconfig fonts-dejavu-core fonts-noto-cjk \
+            dbus xvfb xdotool imagemagick \
+            x11-utils fcitx5 fcitx5-chinese-addons fcitx5-module-xorg \
+            fcitx5-module-wayland sway wtype grim xclip plocate
+      - name: Reproduce the vendored GPUI crates from their published packages and patches
+        run: cargo run --locked -q -p xtask -- gpui-patches check
+      - name: Check
+        run: cargo check --locked -p arke-app --bin arke
+      - name: Clippy
+        run: >
+          cargo clippy --locked -p arke-core -p arke-formats -p arke-notes -p arke-remote
+          -p arke-platform -p arke-ui -p arke-app -p xtask -p genfiles -p genicon
+          --all-targets -- -D warnings
+      - name: Tests
+        run: >
+          cargo nextest run --locked --profile linux -p arke-core -p arke-formats -p arke-notes
+          -p arke-remote -p arke-platform -p arke-ui -p arke-app
+      - name: Search a private plocate database
+        run: cargo test --locked -p arke-platform private_database_searches -- --ignored
+      # The X11 clipboard with a server under it: what Arke puts it reads back, and xclip's
+      # files it reads (`#[ignore]` in the plain run).
+      - name: Clipboard on an X server
+        run: >
+          xvfb-run -a cargo nextest run --locked -p arke-platform --profile linux
+          --run-ignored only -E 'test(/linux::clipboard::live_tests/)'
+      - name: File drag with an independent X11 peer
+        run: >
+          xvfb-run -a sh -c 'ARKE_XDND_TEST_DISPLAY="$DISPLAY" cargo test --locked
+          -p gpui-pre-linux --lib external_client_xdnd -- --ignored'
+      - name: Build
+        run: cargo build --locked -p arke-app --bin arke
+      - name: A folder to show
+        run: mkdir -p /tmp/arke-smoke/报告 && touch "/tmp/arke-smoke/Report.txt" /tmp/arke-smoke/report.txt
+      - name: Start on X11 (Xvfb) with Fcitx5
+        run: |
+          dbus-run-session -- xvfb-run -a env ARKE_SMOKE_IME=1 ARKE_SMOKE_SHOTS=/tmp/shots-x11 \
+            tools/linux-smoke.sh target/debug/arke /tmp/arke-smoke
+      - name: Start on Wayland (sway, headless) with Fcitx5
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime" WAYLAND_DISPLAY=wayland-1
+          mkdir -p "$XDG_RUNTIME_DIR" /tmp/shots-wayland
+          chmod 700 "$XDG_RUNTIME_DIR"
+          unset DISPLAY
+          printf 'output HEADLESS-1 mode 1600x1000\nseat seat0 xcursor_theme default\n' > /tmp/sway-config
+          WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+            sway --unsupported-gpu -c /tmp/sway-config > /tmp/sway.log 2>&1 &
+          sleep 4
+          dbus-run-session -- env ARKE_SMOKE_IME=1 ARKE_SMOKE_SHOTS=/tmp/shots-wayland \
+            tools/linux-smoke.sh target/debug/arke /tmp/arke-smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0af93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: linux-smoke-${{ github.sha }}
+          path: |
+            /tmp/shots-x11
+            /tmp/shots-wayland
+            /tmp/sway.log
+
+  # The Linux tar.gz, built on the Ubuntu 22.04 baseline so that it runs on any x86-64 desktop
+  # with glibc 2.35 or newer (installer/linux/build.sh): its SHA-256 and the C library symbols
+  # it needs are printed. The same steps package a release by hand.
+  linux-release:
+    name: linux tar.gz, .deb and AppImage (Ubuntu 22.04 baseline)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and package
+        run: |
+          mkdir -p dist
+          installer/linux/build.sh | tee dist/build.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0af93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arke-linux-x86_64-${{ github.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/*.deb
+            dist/*.deb.sha256
+            dist/*.AppImage
+            dist/*.AppImage.sha256
+            dist/build.log
 
   # The `#[ignore]` tests don't run in `test`. These do: the fast Recycle Bin writes the
   # undocumented `$I` records itself, so a Windows update that changes them must turn this red.
