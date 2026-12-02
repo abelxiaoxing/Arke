@@ -372,6 +372,8 @@ pub struct PopupState {
     /// The compositor places it (Wayland, see [`places_popups`]): it is never moved here, and
     /// where it went is not known.
     anchored: bool,
+    /// Live Wayland submenus. xdg-shell forbids destroying their parent popup first.
+    children: Cell<usize>,
     /// The tallest the panel may be (the work area, less the shadow's room).
     max_height: Cell<Pixels>,
     /// Wayland: the size the window was last fitted to.
@@ -406,6 +408,25 @@ fn place_moved(moved: Moved, size: (i32, i32), work: ScreenRect) -> ScreenRect {
 }
 
 impl PopupState {
+    /// GPUI redraws menu levels independently. When the whole menu closes, keep the native
+    /// parent until the last child window has gone, regardless of which one drew first.
+    fn hold_parent(&self, cx: &Context<PopupView>) {
+        if self.anchored
+            && let Anchor::Beside { parent, .. } = &self.anchor
+            && let Some(parent) = parent.upgrade()
+        {
+            parent.children.set(parent.children.get() + 1);
+            cx.on_release(move |_, cx| {
+                let remaining = parent.children.get() - 1;
+                parent.children.set(remaining);
+                if remaining == 0 {
+                    parent.group.refresh(cx);
+                }
+            })
+            .detach();
+        }
+    }
+
     /// Moves a popup opened at a point to `at` (physical screen pixels) on its next frame, which
     /// is asked for here.
     pub fn move_to(&self, to: Moved, cx: &mut App) {
@@ -669,17 +690,21 @@ pub fn open(
         group: group.clone(),
         moved_to: Cell::new(None),
         anchored,
+        children: Cell::new(0),
         max_height: Cell::new(max_height),
         fitted: Cell::new(None),
     });
     let view_state = Rc::clone(&state);
     let handle = cx
         .open_window(options, move |_, cx| {
-            cx.new(|_| PopupView {
-                state: view_state,
-                content,
-                dismiss,
-                owner: reads_owner.then_some(owner),
+            cx.new(|cx| {
+                view_state.hold_parent(cx);
+                PopupView {
+                    state: view_state,
+                    content,
+                    dismiss,
+                    owner: reads_owner.then_some(owner),
+                }
             })
         })
         .inspect_err(|err| log::warn!("could not open a menu window: {err:#}"))
@@ -986,7 +1011,9 @@ impl Render for PopupView {
             });
         }
         let Some(content) = (self.content)(self.state.max_height(), window, cx) else {
-            window.remove_window();
+            if self.state.children.get() == 0 {
+                window.remove_window();
+            }
             return div().into_any_element();
         };
         let measured = Rc::clone(&self.state);
