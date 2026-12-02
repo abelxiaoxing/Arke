@@ -868,6 +868,39 @@ fn whole_pc_results_say_when_the_index_is_still_being_built(cx: &mut TestAppCont
     }
 }
 
+/// plocate has no item count, even when ready. Neither an unavailable database nor a
+/// successful probe should look like an index being built by Arke.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_whole_pc_status_tracks_the_system_index(cx: &mut TestAppContext) {
+    use crate::explorer::scope::Scope;
+    use crate::global_search::{GlobalSearch, Plocate, Roots};
+    let fs = FakeFs::new();
+    fs.insert_dir("/work", vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let (ws, cx) = setup_workspace_with(cx, Arc::clone(&fs), Arc::clone(&shell), "/work");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    let global = cx.update(|_, cx| {
+        GlobalSearch::enable(cx);
+        GlobalSearch::init(fs, shell, Roots::Fixed(Vec::new()), None, cx)
+    });
+    view.update(cx, |v, cx| v.set_scope(Scope::Computer, cx));
+    for (provider, status) in [
+        (Plocate::Checking, t!("search.plocate_checking")),
+        (Plocate::Missing, t!("search.plocate_unavailable")),
+        (Plocate::Ready, t!("search.plocate_ready")),
+    ] {
+        global.update(cx, |g, _| {
+            g.plocate = provider;
+            g.status = Default::default();
+        });
+        view.update(cx, |v, cx| {
+            assert!(v.info_parts(cx).iter().any(|part| part == status.as_ref()));
+            assert!(!v.shows_building_state(cx));
+        });
+    }
+}
+
 /// When nothing in this folder matches, the empty state offers wider scopes; the query is kept.
 #[gpui::test]
 fn no_filter_match_offers_wider_scopes(cx: &mut TestAppContext) {

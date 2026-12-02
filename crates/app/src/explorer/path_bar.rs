@@ -290,15 +290,23 @@ pub(super) fn list_blocking(
 
 /// Split input into the folder to list and the name prefix. `C:\Users\Pu` -> (`C:\Users\`, `Pu`).
 fn split_input(base: &Path, text: &str) -> Option<(PathBuf, String)> {
-    let text = text.trim().trim_matches('"').replace('/', "\\");
+    let text = text.trim().trim_matches('"');
+    // Windows: `/` is taken for `\`; Unix keeps `/` (`resolve_input`'s rule).
+    let windows = cfg!(windows);
+    let text = if windows {
+        text.replace('/', "\\")
+    } else {
+        text.to_owned()
+    };
+    let separator = if windows { '\\' } else { '/' };
     if text.is_empty() {
         return None;
     }
     // Drive letter only: list the drive root.
-    if text.len() == 2 && text.ends_with(':') {
+    if windows && text.len() == 2 && text.ends_with(':') {
         return Some((PathBuf::from(format!("{text}\\")), String::new()));
     }
-    match text.rfind('\\') {
+    match text.rfind(separator) {
         Some(i) => {
             let dir = arke_core::path::resolve_input(base, &text[..=i])?;
             Some((dir, text[i + 1..].to_owned()))

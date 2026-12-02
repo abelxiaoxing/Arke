@@ -101,6 +101,18 @@ struct Row {
     entry: Entry,
 }
 
+impl Row {
+    fn is_content_file(&self, details: &FileDetails) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Some(unix) = &details.unix {
+            return unix.is_regular;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = details;
+        !self.entry.is_dir_like()
+    }
+}
+
 /// A drive's capacity and file system.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Drive {
@@ -252,6 +264,8 @@ pub(crate) fn open(
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // The main window's id on Linux (see `open_workspace_window`), as its class.
+            app_id: Some("arke".into()),
             // Like the main window: the title bar is drawn by us.
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
@@ -269,6 +283,7 @@ pub(crate) fn open(
         },
         move |window, cx| {
             // Pinned from its taskbar button, it starts Arke too (#589).
+            #[cfg(windows)]
             if let Some(hwnd) = crate::shell::window_ref(window) {
                 crate::platform::sys::label_app_window(hwnd);
             }
@@ -586,10 +601,10 @@ impl Properties {
         // The count needs the rows, the details and the cluster size, nothing else: it starts the
         // moment `read_items` has them, on its own thread, not after the picture, the program and
         // the places (shell calls that can take seconds on a slow drive or a busy virus scanner).
-        let (ready_tx, ready_rx) = flume::bounded::<(Vec<Row>, FileDetails, u64)>(1);
+        let (ready_tx, ready_rx) = flume::bounded::<(Vec<Row>, Option<u64>, u64)>(1);
         let (count_services, count_tx) = (services.clone(), tx.clone());
         spawn_thread("properties-count", move || {
-            let Ok((rows, details, cluster)) = ready_rx.recv() else {
+            let Ok((rows, stored, cluster)) = ready_rx.recv() else {
                 return;
             };
             let table = table_reader();
@@ -607,15 +622,15 @@ impl Properties {
                 &count_services,
                 &fast,
                 &rows,
-                details,
+                stored,
                 cluster,
                 &cancel,
                 &count_tx,
             );
         });
         spawn_thread("properties-load", move || {
-            let loaded = read_items(&services, &targets, &mut |rows, details, cluster| {
-                let _ = ready_tx.send((rows.to_vec(), details, cluster));
+            let loaded = read_items(&services, &targets, |rows, stored, cluster| {
+                let _ = ready_tx.send((rows.to_vec(), stored, cluster));
             });
             let _ = tx.send(Msg::Loaded(Box::new(loaded)));
         });
@@ -966,8 +981,8 @@ impl Properties {
     /// Starts the SHA-256 of the file. Reads it in pieces, so it can be cancelled.
     pub(crate) fn start_hash(&mut self, cx: &mut Context<Self>) {
         let Some(row) = self
-            .single()
-            .filter(|r| !r.entry.is_dir_like() && !r.entry.is_cloud_placeholder())
+            .single_file()
+            .filter(|r| !r.entry.is_cloud_placeholder())
         else {
             return;
         };
@@ -1019,6 +1034,36 @@ impl Properties {
 
     fn rows(&self) -> &[Row] {
         self.loaded.as_ref().map_or(&[], |l| l.rows.as_slice())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn unix_info(out: &mut Vec<InfoRow>, row: &Row, details: &FileDetails) {
+        if row.entry.unix_mode.is_some() {
+            out.push(InfoRow::plain(
+                "props-permissions",
+                t!("col.permissions"),
+                row.entry.attributes_text().to_owned(),
+            ));
+        }
+        if let Some(unix) = &details.unix {
+            out.extend([
+                InfoRow::plain("props-owner", t!("props.owner"), unix.owner.clone()),
+                InfoRow::plain("props-group", t!("props.group"), unix.group.clone()),
+                InfoRow::plain("props-mime", t!("props.mime_type"), unix.mime.clone()),
+            ]);
+            if let Some(target) = &unix.target {
+                out.push(InfoRow::plain(
+                    "props-target",
+                    t!("col.link_target"),
+                    target.display().to_string(),
+                ));
+            }
+        }
+    }
+
+    fn single_file(&self) -> Option<&Row> {
+        let details = &self.loaded.as_ref()?.details;
+        self.single().filter(|r| r.is_content_file(details))
     }
 
     fn any_folder(&self) -> bool {
@@ -1147,9 +1192,11 @@ impl Properties {
         if loaded.drive.is_none() {
             let walking = self.walking();
             let on_disk = match single {
-                Some(row) if !row.entry.is_dir_like() => {
-                    Some(on_disk_of(&row.entry, loaded.details, loaded.cluster))
-                }
+                Some(row) if !row.entry.is_dir_like() => Some(on_disk_of(
+                    &row.entry,
+                    loaded.details.size_on_disk,
+                    loaded.cluster,
+                )),
                 _ => self.usage().map(|u| u.on_disk),
             };
             let mut size_row = InfoRow::plain(
@@ -1186,6 +1233,8 @@ impl Properties {
             }
         }
         if let Some(row) = single {
+            #[cfg(target_os = "linux")]
+            Self::unix_info(&mut out, row, &loaded.details);
             let time = |t: Option<std::time::SystemTime>| t.map(|t| shell.format_time(t));
             if let Some(photo) = loaded
                 .photo
@@ -1297,7 +1346,7 @@ impl Properties {
         self.loaded.as_ref().and_then(|l| l.app.clone())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) fn target_for_test(&self) -> Option<PathBuf> {
         self.loaded.as_ref().and_then(|l| l.target.clone())
     }
@@ -1542,12 +1591,11 @@ fn hash_reader<R: std::io::Read + Send>(
 
 /// Reads what the window shows about `targets`. Background thread.
 ///
-/// `ready` is called with what counting needs (the rows, their details and the drive's cluster
-/// size) as soon as that is read, before the slower shell calls (picture, program, places).
+/// `ready` receives the rows, allocated size and cluster size before slower shell calls.
 fn read_items(
     services: &Services,
     targets: &[(PathBuf, bool)],
-    ready: &mut dyn FnMut(&[Row], FileDetails, u64),
+    mut ready: impl FnMut(&[Row], Option<u64>, u64),
 ) -> Loaded {
     let shell = &services.shell;
     let root = targets.first().and_then(|(p, _)| root_of(p));
@@ -1578,14 +1626,13 @@ fn read_items(
     let details = single
         .filter(|r| !is_drive_root(&r.path))
         .map_or_default(|r| shell.file_details(&r.path));
-    ready(&rows, details, cluster);
+    ready(&rows, details.size_on_disk, cluster);
     let target = single
-        .filter(|r| r.entry.extension().eq_ignore_ascii_case("lnk"))
+        .filter(|r| cfg!(windows) && r.entry.extension().eq_ignore_ascii_case("lnk"))
         .and_then(|r| shell.shortcut_target(&r.path))
         .map(|(target, _)| target);
-    let app = single
-        .filter(|r| !r.entry.is_dir_like())
-        .and_then(|r| shell.default_app(&r.path));
+    let file = single.filter(|r| r.is_content_file(&details));
+    let app = file.and_then(|r| shell.default_app(&r.path));
     let drive = single.filter(|r| is_drive_root(&r.path)).map(|r| {
         let (free, total) = shell
             .disk_spaces(std::slice::from_ref(&r.path))
@@ -1599,10 +1646,10 @@ fn read_items(
             total,
         }
     });
-    let (icon, picture, photo) = single.map_or((None, false, None), |r| hero_of(services, r));
+    let (icon, picture, photo) = file.map_or((None, false, None), |r| hero_of(services, r));
     // The mark is looked for on files that are here; a cloud file that is not is left alone.
-    let blocked = single
-        .filter(|r| !r.entry.is_dir_like() && !r.entry.is_cloud_placeholder())
+    let blocked = file
+        .filter(|r| cfg!(windows) && !r.entry.is_cloud_placeholder())
         .is_some_and(|r| shell.is_blocked(&r.path));
     let places = if single.is_some_and(|r| r.entry.is_dir_like()) {
         shell.load_places()
@@ -1667,13 +1714,13 @@ fn hero_of(services: &Services, row: &Row) -> (Option<Arc<RenderImage>>, bool, O
 
 /// What one file takes on disk: Windows' own number when it gave one, else estimated from the
 /// cluster size. A cloud file that is not on this device takes nothing, whatever was asked.
-pub(crate) fn on_disk_of(entry: &Entry, details: FileDetails, cluster: u64) -> u64 {
+pub(crate) fn on_disk_of(entry: &Entry, stored: Option<u64>, cluster: u64) -> u64 {
     if entry.is_cloud_placeholder() {
         return 0;
     }
     // Windows gives the bytes stored (the file's own size unless it is compressed or sparse);
     // they take whole clusters, as File Explorer shows.
-    details.size_on_disk.map_or_else(
+    stored.map_or_else(
         || dirsize::file_on_disk(entry, cluster),
         |bytes| dirsize::round_to_clusters(bytes, cluster),
     )
@@ -1965,7 +2012,7 @@ fn count_space(
     services: &Services,
     fast: &Fast,
     rows: &[Row],
-    details: FileDetails,
+    stored: Option<u64>,
     cluster: u64,
     cancel: &AtomicBool,
     tx: &flume::Sender<Msg>,
@@ -1977,7 +2024,7 @@ fn count_space(
         let before = base.on_disk;
         dirsize::count_file(&mut base, &row.entry, cluster);
         if single {
-            base.on_disk = before + on_disk_of(&row.entry, details, cluster);
+            base.on_disk = before + on_disk_of(&row.entry, stored, cluster);
         }
     }
     let mut done = Space {
@@ -2431,7 +2478,7 @@ impl Properties {
                     t!("menu.open_in_new_tab"),
                     cx.listener(|this, _: &ClickEvent, _, cx| this.open_in_new_tab(cx)),
                 ));
-            } else if !item.entry.is_dir_like() {
+            } else if self.single_file().is_some() {
                 row = row.child(action(
                     "props-act-with",
                     Icon::OpenWith,
@@ -2557,6 +2604,9 @@ impl Properties {
                 ROW_H + 8.,
             ));
         }
+        if !cfg!(windows) {
+            rows.extend(self.checksum_row(cx));
+        }
         card(Icon::Info, t!("props.general").into_owned(), rows)
     }
 
@@ -2608,7 +2658,7 @@ impl Properties {
     }
 
     fn opens_with_row(&self, cx: &mut Context<Self>) -> Option<CardRow> {
-        self.single().filter(|r| !r.entry.is_dir_like())?;
+        self.single_file()?;
         let app = self
             .loaded
             .as_ref()
@@ -2685,8 +2735,8 @@ impl Properties {
     }
 
     fn checksum_row(&self, cx: &mut Context<Self>) -> Option<CardRow> {
-        self.single()
-            .filter(|r| !r.entry.is_dir_like() && !r.entry.is_cloud_placeholder())?;
+        self.single_file()
+            .filter(|r| !r.entry.is_cloud_placeholder())?;
         let value: AnyElement = match &self.hash {
             HashState::Idle => button(
                 "props-hash",
@@ -3051,13 +3101,16 @@ impl Properties {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(button(
-                        "props-native",
-                        t!("props.windows_properties"),
-                        cx.listener(|this, _: &ClickEvent, window, _| {
-                            this.windows_properties(window);
-                        }),
-                    ))
+                    .when(cfg!(windows), |row| {
+                        row.child(button(
+                            "props-native",
+                            t!("props.windows_properties"),
+                            cx.listener(|this, _: &ClickEvent, window, _| {
+                                this.windows_properties(window);
+                            }),
+                        ))
+                    })
+                    .when(!cfg!(windows), gpui::Styled::justify_end)
                     .child(button(
                         "props-close",
                         t!("props.close"),
@@ -3083,8 +3136,8 @@ impl Render for Properties {
             let mut left: Vec<(AnyElement, f32)> = vec![self.general_card(cx)];
             let mut right: Vec<(AnyElement, f32)> = Vec::new();
             right.extend(self.time_card());
-            // A drive has no attributes to set here.
-            let security = (!self.is_drive()).then(|| self.security_card(cx));
+            // The editable attribute flags and Unblock belong to Windows, not Unix mode bits.
+            let security = (cfg!(windows) && !self.is_drive()).then(|| self.security_card(cx));
             let space = self.space_card();
             if columns && space.is_none() {
                 // No space card: the attributes go under the times, so the two sides stay level.

@@ -4,8 +4,10 @@
 use gpui::Modifiers;
 
 use super::*;
-use crate::properties::{Properties, Tri};
-use crate::shell::{ATTR_HIDDEN, ATTR_READONLY};
+use crate::properties::Properties;
+use crate::shell::ATTR_HIDDEN;
+#[cfg(windows)]
+use crate::{properties::Tri, shell::ATTR_READONLY};
 
 pub(super) const PLACEHOLDER: u32 = 0x40_0000;
 
@@ -160,7 +162,7 @@ fn a_file_shows_its_details(cx: &mut TestAppContext) {
     });
     assert_eq!(name, "a.txt");
     assert!(cx.debug_bounds("props-change-app").is_some());
-    assert!(cx.debug_bounds("props-readonly").is_some());
+    assert_eq!(cx.debug_bounds("props-readonly").is_some(), cfg!(windows));
     assert!(
         shell.attribute_calls.lock().is_empty(),
         "looking changes nothing"
@@ -170,6 +172,7 @@ fn a_file_shows_its_details(cx: &mut TestAppContext) {
 
 /// Several items: the total of their sizes, check boxes that say "some" when the items differ, and
 /// a click that sets the attribute on all of them (and only that attribute).
+#[cfg(windows)]
 #[gpui::test]
 fn several_items_share_attributes(cx: &mut TestAppContext) {
     let fs = file_fs();
@@ -240,6 +243,7 @@ fn several_items_share_attributes(cx: &mut TestAppContext) {
 }
 
 /// A refused change puts the check box back and says why under it.
+#[cfg(windows)]
 #[gpui::test]
 fn a_refused_attribute_shows_the_error(cx: &mut TestAppContext) {
     let fs = file_fs();
@@ -451,6 +455,7 @@ fn an_unchanged_name_runs_nothing(cx: &mut TestAppContext) {
 
 /// "Windows properties..." hands the items to Windows' own window; "Change..." opens Windows'
 /// "Choose another app" and shows the program picked.
+#[cfg(windows)]
 #[gpui::test]
 fn windows_own_dialogs_are_one_button_away(cx: &mut TestAppContext) {
     let fs = file_fs();
@@ -493,7 +498,56 @@ fn the_program_can_be_changed(cx: &mut TestAppContext) {
     assert!(shell.native_properties.lock().is_empty());
 }
 
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn dangling_symlink_shows_its_own_properties(cx: &mut TestAppContext) {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join(std::ffi::OsStr::from_bytes(b"link-\xff"));
+    let target = Path::new(std::ffi::OsStr::from_bytes(b"missing-\xfe"));
+    std::os::unix::fs::symlink(target, &link).unwrap();
+    cx.executor().allow_parking();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        Properties::new(
+            Services {
+                fs: Arc::new(arke_core::RealFs),
+                shell: Arc::new(crate::platform::SystemShell),
+                remotes: crate::remote_shell::test_remotes(),
+            },
+            vec![(arke_core::name::encode_path(&link), false)],
+            window,
+            cx,
+        )
+    });
+    ready(cx, &view);
+    assert_eq!(
+        info(cx, &view, "props-mime").as_deref(),
+        Some("inode/symlink")
+    );
+    assert_eq!(
+        info(cx, &view, "props-permissions").as_deref(),
+        Some("rwxrwxrwx (0777)")
+    );
+    let shown = info(cx, &view, "props-target").unwrap();
+    assert_eq!(
+        arke_core::name::decode_path(Path::new(&shown)).as_ref(),
+        target
+    );
+    assert!(info(cx, &view, "props-owner").is_some());
+    assert!(info(cx, &view, "props-group").is_some());
+    for control in [
+        "props-native",
+        "props-readonly",
+        "props-hidden",
+        "props-hash",
+    ] {
+        assert!(cx.debug_bounds(control).is_none(), "{control}");
+    }
+}
+
 /// A shortcut shows where it points.
+#[cfg(windows)]
 #[gpui::test]
 fn a_shortcut_shows_its_target(cx: &mut TestAppContext) {
     let fs = FakeFs::new();

@@ -50,7 +50,7 @@ pub(super) fn column_label(column: SortColumn) -> Cow<'static, str> {
         SortColumn::Size => t!("col.size"),
         SortColumn::Created => t!("col.created"),
         SortColumn::Extension => t!("col.extension"),
-        SortColumn::Attributes => t!("col.attributes"),
+        SortColumn::Attributes => crate::prefs::Col::Attributes.label(),
     }
 }
 

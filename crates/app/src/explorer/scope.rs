@@ -35,6 +35,8 @@ use super::filters::PanelGeometry;
 use super::{Explorer, ExplorerEvent};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
+#[cfg(target_os = "linux")]
+use crate::global_search::Plocate;
 use crate::global_search::{Found, GlobalSearch};
 use crate::theme::{self, UiFont as _};
 use crate::workspace::TooltipBelowExt as _;
@@ -292,6 +294,8 @@ pub(super) struct PcQuery {
     serial: u64,
     task: Option<gpui::Task<()>>,
     count: Option<usize>,
+    #[cfg(target_os = "linux")]
+    plocate: Plocate,
     watch: Option<gpui::Subscription>,
 }
 
@@ -301,6 +305,8 @@ impl PcQuery {
             serial: 0,
             task: None,
             count: None,
+            #[cfg(target_os = "linux")]
+            plocate: Plocate::Off,
             watch: None,
         }
     }
@@ -666,6 +672,10 @@ impl Explorer {
         let search = GlobalSearch::global(cx).and_then(|g| {
             let g = g.read(cx);
             self.pc_query.count = g.total_count();
+            #[cfg(target_os = "linux")]
+            {
+                self.pc_query.plocate = g.plocate;
+            }
             if query.is_empty() || !g.enabled() {
                 None
             } else {
@@ -709,16 +719,17 @@ impl Explorer {
             if this.scope() != Scope::Computer {
                 return;
             }
-            let count = global.read(cx).total_count();
-            if count != this.pc_query.count {
+            let g = global.read(cx);
+            let changed = g.total_count() != this.pc_query.count;
+            // The system database has no item count. Re-run a pending query when the
+            // availability probe finishes, even if the count is still unknown.
+            #[cfg(target_os = "linux")]
+            let changed = changed || g.plocate != this.pc_query.plocate;
+            if changed {
                 this.run_global(cx);
             }
             cx.notify();
         }));
-    }
-
-    fn computer_enabled(cx: &App) -> bool {
-        GlobalSearch::global(cx).is_some_and(|g| g.read(cx).enabled())
     }
 
     /// Left side of the context bar (this PC): match count and index status.
@@ -766,7 +777,9 @@ impl Explorer {
     /// Placeholder for "this PC" when there's nothing to list yet (off, no text, still indexing);
     /// `None` once there are results.
     pub(super) fn computer_placeholder(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !Self::computer_enabled(cx) {
+        let handle = GlobalSearch::global(cx);
+        let global = handle.as_ref().map(|g| g.read(cx));
+        if global.is_none_or(|g| !g.enabled()) {
             return Some(Self::computer_off_state(cx));
         }
         if iq::has_content_term(&self.query) {
@@ -776,27 +789,42 @@ impl Explorer {
                 cx,
             ));
         }
-        if self.query.trim().is_empty() {
-            return Some(Self::empty_state(
+        let empty = |title, hint| {
+            Some(Self::empty_state(
                 svg()
                     .path(Icon::Drive.path())
                     .size(theme::s_32())
                     .text_color(theme::text_subtle())
                     .into_any_element(),
+                title,
+                hint,
+            ))
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(g) = global
+            && matches!(g.plocate, Plocate::Checking | Plocate::Missing)
+            && self
+                .search
+                .results
+                .as_ref()
+                .is_none_or(|r| r.hits.is_empty())
+        {
+            return empty(
+                local_index_status(g).into_owned(),
+                (g.plocate == Plocate::Missing).then(|| t!("search.plocate_hint").into_owned()),
+            );
+        }
+        if self.query.trim().is_empty() {
+            return empty(
                 t!("scope.computer_prompt").into_owned(),
                 Some(t!("search.syntax").into_owned()),
-            ));
+            );
         }
         if self.shows_building_state(cx) {
-            return Some(Self::empty_state(
-                svg()
-                    .path(Icon::Drive.path())
-                    .size(theme::s_32())
-                    .text_color(theme::text_subtle())
-                    .into_any_element(),
+            return empty(
                 index_status_text(cx).unwrap_or_default(),
                 Some(t!("scope.building_hint").into_owned()),
-            ));
+            );
         }
         None
     }
@@ -828,7 +856,14 @@ impl Explorer {
                     .text_center()
                     .text_size(theme::fs_12())
                     .text_color(theme::text_subtle())
-                    .child(t!("search.index_enable_tip").to_string()),
+                    .child(
+                        if cfg!(target_os = "linux") {
+                            t!("settings.global_search_linux_desc")
+                        } else {
+                            t!("search.index_enable_tip")
+                        }
+                        .into_owned(),
+                    ),
             )
             .child(
                 crate::controls::text_button(
@@ -1282,19 +1317,25 @@ impl Explorer {
 fn index_incomplete(cx: &App) -> bool {
     GlobalSearch::global(cx).is_some_and(|g| {
         let g = g.read(cx);
+        #[cfg(target_os = "linux")]
+        if g.plocate != Plocate::Off {
+            return false;
+        }
         g.enabled() && g.status.count.is_none()
     })
 }
 
-/// Index status ("this PC N items · live updates…"); `None` when off.
-fn index_status_text(cx: &App) -> Option<String> {
-    let global = GlobalSearch::global(cx)?;
-    let global = global.read(cx);
-    if !global.enabled() {
-        return None;
+/// The local provider's status. Only Arke-managed indexes publish a count or build progress.
+fn local_index_status(global: &GlobalSearch) -> Cow<'static, str> {
+    #[cfg(target_os = "linux")]
+    match global.plocate {
+        Plocate::Checking => return t!("search.plocate_checking"),
+        Plocate::Ready => return t!("search.plocate_ready"),
+        Plocate::Missing => return t!("search.plocate_unavailable"),
+        Plocate::Off => {}
     }
     let status = global.status;
-    let text = match (status.count, status.scanning) {
+    match (status.count, status.scanning) {
         (None, scanned) => t!(
             "search.index_building",
             count = format_count(scanned.unwrap_or(0))
@@ -1302,9 +1343,18 @@ fn index_status_text(cx: &App) -> Option<String> {
         (Some(n), Some(_)) => t!("search.index_updating", count = format_count(n)),
         (Some(n), None) if status.live => t!("search.index_live", count = format_count(n)),
         (Some(n), None) => t!("search.index_ready", count = format_count(n)),
-    };
-    let mut text = text.into_owned();
-    if status.waiting {
+    }
+}
+
+/// Index status (including network locations); `None` when off.
+fn index_status_text(cx: &App) -> Option<String> {
+    let global = GlobalSearch::global(cx)?;
+    let global = global.read(cx);
+    if !global.enabled() {
+        return None;
+    }
+    let mut text = local_index_status(global).into_owned();
+    if global.status.waiting {
         text.push_str(&t!("search.index_waiting"));
     }
     // Network locations: total count; unreachable ones are named (results are from last time).
