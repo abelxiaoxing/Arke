@@ -148,6 +148,14 @@ fn main() {
     // The build info and the changesets are for every target; the resources at the end are
     // Windows only, like the rest of `win*.rs`.
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    println!("cargo:rustc-check-cfg=cfg(arke_portable_helper)");
+    if target == "linux" {
+        println!("cargo:rerun-if-env-changed=ARKE_FILE_HELPER");
+        if let Ok(path) = std::env::var("ARKE_FILE_HELPER") {
+            println!("cargo:rerun-if-changed={path}");
+            println!("cargo:rustc-cfg=arke_portable_helper");
+        }
+    }
     let windows = target == "windows";
     if !windows && target != "linux" {
         println!(

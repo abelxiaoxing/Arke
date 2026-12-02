@@ -48,6 +48,11 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/target}
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=x86-64"
 export ARKE_VERSION="$version" ARKE_CHANNEL=dev
 echo "building $name"
+# The AppImage's per-user mount is not executable by root. Embed a headless helper from
+# the same checkout; tar and deb keep using their installed binary without extracting it.
+cargo build --locked --release --target "$target" -p arke-platform --features portable-helper --bin arke-file-helper
+export ARKE_FILE_HELPER
+ARKE_FILE_HELPER=$(realpath "$CARGO_TARGET_DIR/$target/release/arke-file-helper")
 cargo build --locked --release -p arke-app --bin arke --target "$target"
 exe="$CARGO_TARGET_DIR/$target/release/arke"
 

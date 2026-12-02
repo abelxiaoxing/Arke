@@ -11,6 +11,11 @@ publish.workspace = true
 [lib]
 doctest = false
 
+[[bin]]
+name = "arke-file-helper"
+path = "src/bin/arke-file-helper.rs"
+required-features = ["portable-helper"]
+
 [dependencies]
 arke-core.workspace = true
 arke-remote.workspace = true
@@ -146,6 +151,8 @@ workspace = true
 features = ["Win32_System_Diagnostics_ToolHelp"]
 
 [features]
+# Only built when packaging the Linux AppImage; not installed as a privileged service.
+portable-helper = []
 # What the app's tests use: temp folders under the long temp path, setting a file's times, the
 # helper processes' checks
 test-support = ["dep:tempfile"]

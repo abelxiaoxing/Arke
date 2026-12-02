@@ -337,9 +337,6 @@ fn instant_from_unix_ms(launched_unix_ms: u64) -> Instant {
 /// no window.
 #[cfg(windows)]
 const INDEXD_ARG: &str = "--indexd";
-/// `arke --elevated-helper <plan>`: Linux, the root's part of a file operation.
-#[cfg(target_os = "linux")]
-const ELEVATED_HELPER_ARG: &str = "--elevated-helper";
 
 /// Runs Arke with this process's command line: what `arke.exe` does (its `main` only calls
 /// this). Returns the process's exit code.
@@ -347,16 +344,8 @@ pub fn run() -> std::process::ExitCode {
     // `arke --elevated-helper <plan>`: the root's part of a file operation (Linux), started by
     // polkit or sudo; it runs the plan file and prints what failed, with no window.
     #[cfg(target_os = "linux")]
-    {
-        let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref() == Some(std::ffi::OsStr::new(ELEVATED_HELPER_ARG))
-            && let Some(plan) = args.next()
-        {
-            return match arke_platform::linux::elevate::helper(Path::new(&plan)) {
-                Ok(0) => std::process::ExitCode::SUCCESS,
-                _ => std::process::ExitCode::FAILURE,
-            };
-        }
+    if let Some(code) = arke_platform::linux::elevate::helper_cli(std::env::args_os().skip(1)) {
+        return code;
     }
     text_input::set_edit_labels(edit_label);
     let args = text_args();

@@ -11,7 +11,7 @@
 use std::ffi::OsString;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -140,11 +140,6 @@ impl Plan {
         Self { ops }
     }
 
-    /// As JSON, for the plan file.
-    pub fn to_json(&self) -> Vec<u8> {
-        serde_json::to_vec(self).unwrap_or_else(|_| br#"{"ops":[]}"#.to_vec())
-    }
-
     /// From the plan file's bytes.
     pub fn from_json(bytes: &[u8]) -> Option<Self> {
         serde_json::from_slice(bytes).ok()
@@ -255,41 +250,24 @@ impl Plan {
     }
 }
 
-/// Writes the plan where only the user (and the root) can read it: a file of mode 0600 in a
-/// folder of the user's own under the runtime directory, else the temp directory.
-pub fn write_plan(plan: &Plan) -> io::Result<PathBuf> {
+/// Keeps the plan and any portable helper private until the authenticated process returns.
+pub fn write_plan(plan: &Plan) -> io::Result<(tempfile::TempDir, PathBuf)> {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|p| p.is_dir())
+        .filter(|p| p.is_absolute() && p.is_dir())
         .unwrap_or_else(std::env::temp_dir);
-    let dir = base.join(format!("arke-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    let mut permissions = std::fs::metadata(&dir)?.permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&dir, permissions)?;
-    let path = dir.join(format!("plan-{}.json", nanos() % 1_000_000));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true).mode_0600();
-    let mut file = options.open(&path)?;
-    file.write_all(&plan.to_json())?;
-    Ok(path)
-}
-
-fn nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos())
-}
-
-trait Mode0600 {
-    fn mode_0600(&mut self) -> &mut Self;
-}
-
-impl Mode0600 for std::fs::OpenOptions {
-    fn mode_0600(&mut self) -> &mut Self {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        self.mode(0o600)
-    }
+    let dir = tempfile::Builder::new()
+        .prefix("arke-operation-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(base)?;
+    let path = dir.path().join("plan.json");
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    serde_json::to_writer(file, plan)?;
+    Ok((dir, path))
 }
 
 /// How it went with the root.
@@ -317,20 +295,15 @@ pub fn run_as_root(program: &Path, plan: &Path, password: Option<&str>) -> Eleva
         };
     }
     let Some(password) = password else {
-        let Some(pkexec) = which("pkexec") else {
-            return Elevated::Refused("no pkexec and no password".into());
-        };
-        let mut command = Command::new(pkexec);
+        let mut command = Command::new("/usr/bin/pkexec");
         command.arg(program).arg("--elevated-helper").arg(plan);
         return match run_with_stdin(&mut command, Vec::new()) {
             Ok(status) => polkit_result(status),
             Err(error) => Elevated::Refused(format!("pkexec: {error}")),
         };
     };
-    let Some(sudo) = which("sudo") else {
-        return Elevated::Refused("sudo is not installed".into());
-    };
-    let mut command = Command::new(sudo);
+    // A password must never be delivered to an executable chosen by the caller's PATH.
+    let mut command = Command::new("/usr/bin/sudo");
     command
         .arg("-S")
         .arg("-p")
@@ -401,13 +374,6 @@ fn sudo_result(status: Status) -> Elevated {
         return Elevated::WrongPassword;
     }
     Elevated::Refused(status.stderr.trim().to_owned())
-}
-
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
 }
 
 /// Whether this process is the root's.
@@ -487,8 +453,24 @@ pub fn parse_report(mut output: &[u8]) -> Option<Report> {
     })
 }
 
-/// The helper's work: read the plan file, run it, print its report. Returns what to exit with.
-pub fn helper(plan: &Path) -> io::Result<i32> {
+/// Dispatches just the file-helper command, before any UI, settings or desktop code runs.
+pub fn helper_cli(mut args: impl Iterator<Item = OsString>) -> Option<std::process::ExitCode> {
+    if args.next()?.as_os_str() != "--elevated-helper" {
+        return None;
+    }
+    let Some(plan) = args.next().filter(|_| args.next().is_none()) else {
+        return Some(std::process::ExitCode::from(2));
+    };
+    Some(match helper(Path::new(&plan)) {
+        Ok(code) => std::process::ExitCode::from(code),
+        Err(error) => {
+            let _ = writeln!(io::stderr().lock(), "Arke file helper: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    })
+}
+
+fn helper(plan: &Path) -> io::Result<u8> {
     let mut bytes = Vec::new();
     std::fs::File::open(plan)?.read_to_end(&mut bytes)?;
     let _ = std::fs::remove_file(plan);
@@ -523,7 +505,8 @@ mod tests {
                 to: Bytes::new(Path::new("/b")),
             },
         ]);
-        let json = plan.to_json();
+        let (_dir, path) = write_plan(&plan).unwrap();
+        let json = std::fs::read(path).unwrap();
         assert!(std::str::from_utf8(&json).unwrap().contains("rename"));
         assert_eq!(Plan::from_json(&json), Some(plan));
     }

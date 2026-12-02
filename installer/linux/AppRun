@@ -2,5 +2,6 @@
 # The AppImage's entry: the binary with the libraries bundled beside it (the X11 and Wayland
 # client libraries, which an older desktop may lack) ahead of the system's.
 HERE="$(dirname "$(readlink -f "$0")")"
+export APPDIR="$HERE"
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/bin/arke" "$@"

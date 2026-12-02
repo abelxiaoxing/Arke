@@ -164,7 +164,7 @@ jobs:
         run: >
           cargo clippy --locked -p arke-core -p arke-formats -p arke-notes -p arke-remote
           -p arke-platform -p arke-ui -p arke-app -p xtask -p genfiles -p genicon
-          --all-targets -- -D warnings
+          --features arke-platform/portable-helper --all-targets -- -D warnings
       - name: Tests
         run: >
           cargo nextest run --locked --profile linux -p arke-core -p arke-formats -p arke-notes

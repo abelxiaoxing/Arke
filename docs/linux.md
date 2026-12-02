@@ -108,8 +108,10 @@ GNOME/KDE can likewise assign a custom shortcut running `arke`. Arke never edits
 - **Elevation** (`linux/elevate.rs` in both crates): retry the items that failed for lack of
   access, not the entire GUI. A private mode-0600 plan describes operations and paths.
   `pkexec` authenticates a system installation; when it cannot, Arke prompts for the user's
-  sudo password and feeds `sudo -S` via stdin. Portable builds also prompt. Dismissing the
-  dialog is not success. No password is a command-line argument or written to the plan.
+  sudo password and feeds `/usr/bin/sudo -S` via stdin. Portable builds also prompt. Root cannot
+  enter a per-user FUSE mount, so the AppImage writes its embedded headless file helper into the
+  operation's private directory and removes it afterwards. No executable is chosen from `PATH`
+  or `APPIMAGE`. Cancellation is not success; the password never enters the plan or command line.
 - **GPUI patches:** [third_party/README.md](../third_party/README.md) lists the X11 XIM focus
   fix, XDND and Wayland file offers. Xwayland's clipboard bridge remains the compositor's
   responsibility when programs actually use different backends; native Wayland does not
@@ -130,7 +132,7 @@ sorting fixtures.
 ```sh
 cargo fmt --all --check && typos && cargo shear
 cargo clippy --locked -p arke-core -p arke-formats -p arke-notes -p arke-remote \
-    -p arke-platform -p arke-ui -p arke-app -p xtask -p genfiles -p genicon --all-targets -- -D warnings
+    -p arke-platform -p arke-ui -p arke-app -p xtask -p genfiles -p genicon --features arke-platform/portable-helper --all-targets -- -D warnings
 LC_ALL=C.UTF-8 cargo nextest run --locked --profile linux -p arke-core -p arke-formats \
     -p arke-notes -p arke-remote -p arke-platform -p arke-ui -p arke-app
 cargo test --locked -p arke-platform private_database_searches -- --ignored
