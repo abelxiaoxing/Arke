@@ -1,15 +1,15 @@
-# Maintainer: Arke contributors
-# Package the unpublished Ubuntu 22.04 Linux candidate, not a GitHub release asset.
-# Place the named tar.gz beside the recipe (or in SRCDEST) and pass its trusted SHA-256:
-#   ARKE_BIN_ARCHIVE=<archive-basename> ARKE_BIN_SHA256=<trusted-digest> makepkg -p PKGBUILD.bin
+# Maintainer: abelxiaoxing <abelxiaoxing at qq dot com>
+# The prebuilt Linux release of the fork in `url`, which upstream Koimsurai/Arke (Windows only)
+# does not ship: built on Ubuntu 22.04, so it runs with glibc 2.35 and later. arke builds the
+# same commit from source.
 pkgname=arke-bin
 pkgver=0.11.0
-pkgrel=2
+pkgrel=1
 pkgdesc="A fast file explorer: tabs, a tree sidebar, a path bar that searches as you type (prebuilt)"
 arch=('x86_64')
-url="https://github.com/Koimsurai/Arke"
+url="https://github.com/abelxiaoxing/Arke"
 license=('AGPL-3.0-only')
-depends=('libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'libbsd' 'libmd' 'libxau' 'libxdmcp' 'vulkan-icd-loader' 'plocate' 'fontconfig' 'wayland')
+depends=('libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'libbsd' 'libmd' 'libxau' 'libxdmcp' 'vulkan-icd-loader' 'plocate' 'fontconfig' 'wayland' 'hicolor-icon-theme')
 optdepends=('xdg-desktop-portal: desktop integration'
             'ffmpeg: audio/video duration, dimensions and bitrate via ffprobe'
             'vulkan-swrast: lavapipe, where there is no Vulkan driver'
@@ -17,19 +17,16 @@ optdepends=('xdg-desktop-portal: desktop integration'
 provides=("arke=$pkgver")
 conflicts=('arke')
 options=('!strip' '!debug')
-if [[ ! ${ARKE_BIN_ARCHIVE:-} =~ ^arke-"$pkgver"-[0-9a-f]{8,40}-linux-x86_64\.tar\.gz$ ||
-      ! ${ARKE_BIN_SHA256:-} =~ ^[0-9a-f]{64}$ ]]; then
-  printf 'Set ARKE_BIN_ARCHIVE to the local arke-%s-<commit>-linux-x86_64.tar.gz basename and ARKE_BIN_SHA256 to its trusted SHA-256.\n' "$pkgver" >&2
-  return 1
-fi
-_bundle=${ARKE_BIN_ARCHIVE%.tar.gz}
-source=("$ARKE_BIN_ARCHIVE")
-sha256sums=("$ARKE_BIN_SHA256")
+_tag=linux-0.11.0-2
+_commit=759bb1d5dd429457247398da4bdf0aeaed2fc4eb
+_dir="arke-$pkgver-${_commit:0:8}-linux-x86_64"
+source=("https://github.com/abelxiaoxing/Arke/releases/download/$_tag/$_dir.tar.gz")
+sha256sums=('9b7c5c8dc9656a5b667acfd8e0a9bf31d30ce5070de9ca5643b9b89fe83efaae')
 
 package() {
-  cd "$_bundle"
+  cd "$_dir"
   install -Dm755 bin/arke "$pkgdir/usr/bin/arke"
-  install -Dm644 "share/applications/arke.desktop" "$pkgdir/usr/share/applications/arke.desktop"
+  install -Dm644 share/applications/arke.desktop "$pkgdir/usr/share/applications/arke.desktop"
   for size in 32 96; do
     install -Dm644 "share/icons/hicolor/${size}x${size}/apps/arke.png" \
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/arke.png"

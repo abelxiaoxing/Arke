@@ -1,39 +1,33 @@
-# Maintainer: Arke contributors
-# The public v0.11.0 tag does not include this Linux port. Build an exact candidate:
-#   ARKE_SOURCE_URL=file:///absolute/path/to/Arke ARKE_SOURCE_COMMIT=<full-git-sha> makepkg
-# Use a fresh makepkg directory when changing remotes. No upstream tag is changed.
+# Maintainer: abelxiaoxing <abelxiaoxing at qq dot com>
+# Upstream Koimsurai/Arke ships Windows only: this is the Linux port of the fork below, one
+# release per `linux-<version>-<build>` tag. arke-bin packages the tarball of the same commit.
 pkgname=arke
 pkgver=0.11.0
-pkgrel=2
+pkgrel=1
 pkgdesc="A fast file explorer: tabs, a tree sidebar, a path bar that searches as you type"
 arch=('x86_64')
-url="https://github.com/Koimsurai/Arke"
+url="https://github.com/abelxiaoxing/Arke"
 license=('AGPL-3.0-only')
-depends=('libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'libbsd' 'libmd' 'libxau' 'libxdmcp' 'vulkan-icd-loader' 'plocate' 'fontconfig' 'wayland')
-makedepends=('git' 'rustup' 'clang' 'lld' 'pkgconf' 'python' 'cmake' 'make' 'protobuf')
+depends=('libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'libbsd' 'libmd' 'libxau' 'libxdmcp' 'vulkan-icd-loader' 'plocate' 'fontconfig' 'wayland' 'hicolor-icon-theme')
+makedepends=('git' 'rust' 'cargo' 'clang' 'lld' 'pkgconf' 'python' 'cmake' 'make' 'protobuf')
 optdepends=('xdg-desktop-portal: desktop integration'
             'ffmpeg: audio/video duration, dimensions and bitrate via ffprobe'
             'vulkan-swrast: lavapipe, where there is no Vulkan driver'
             'fcitx5: Chinese input in the address bar')
+conflicts=('arke-bin')
 options=('!lto' '!strip' '!debug')
-if [[ -z ${ARKE_SOURCE_URL:-} || ! ${ARKE_SOURCE_COMMIT:-} =~ ^[0-9a-f]{40}$ ]]; then
-  printf '%s\n' 'Set both ARKE_SOURCE_URL and ARKE_SOURCE_COMMIT (full 40-character commit ID) for the unpublished Linux port.' >&2
-  return 1
-fi
-source=("$pkgname::git+$ARKE_SOURCE_URL#commit=$ARKE_SOURCE_COMMIT")
+_commit=759bb1d5dd429457247398da4bdf0aeaed2fc4eb  # linux-0.11.0-2
+source=("$pkgname::git+https://github.com/abelxiaoxing/Arke.git#commit=$_commit")
 sha256sums=('SKIP')
 
 build() {
   cd "$pkgname"
-  # Select the same compiler without requesting the repository's Windows target or IDE tools.
-  local channel
-  channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-  if ! rustup run "$channel" rustc --version >/dev/null 2>&1; then
-    rustup toolchain install "$channel" --profile minimal
-  fi
+  # The baseline instruction set, like the release binary.
   export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-cpu=x86-64"
+  # The build information crates/app/build.rs embeds. No update checks in the dev channel.
+  # (rust-toolchain.toml only steers rustup, which conflicts with the rust and cargo packages.)
   export ARKE_VERSION="$pkgver" ARKE_CHANNEL=dev ARKE_COMMIT="$(git rev-parse --short=8 HEAD)"
-  cargo +"$channel" build --locked --release -p arke-app --bin arke --target-dir "${CARGO_TARGET_DIR:-target}"
+  cargo build --locked --release -p arke-app --bin arke --target-dir "${CARGO_TARGET_DIR:-target}"
 }
 
 package() {

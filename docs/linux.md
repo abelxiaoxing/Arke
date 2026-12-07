@@ -34,8 +34,8 @@ the tarball runs unpacked, the `.deb` installs `/usr/bin/arke`, and the AppImage
 see the [packaged README](../installer/linux/README.md) for runtime libraries. To build using
 local libraries instead of the baseline, set `CARGO_TARGET_DIR="$PWD/target"` and run
 `installer/linux/build.sh --local`. The result then requires the builder's library versions.
-[Arch recipes](../installer/arch/README.md) support both a pinned local Git commit and a
-checksummed candidate tarball; neither requires publishing a release.
+[Arch recipes](../installer/arch/README.md) build `arke` from source and repackage the tarball as
+`arke-bin`, the AUR packages, each pinned to the commit of a release tag.
 
 ## Everyday use
 
