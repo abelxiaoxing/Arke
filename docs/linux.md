@@ -77,15 +77,18 @@ local libraries instead of the baseline, set `CARGO_TARGET_DIR="$PWD/target"` an
   installed theme artwork (SVG or raster) with a bundled fallback. Home reads local recent
   files from `recently-used.xbel`; successful opens are recorded unless GNOME or GTK privacy
   settings disable recent files. Remote history entries are not opened or probed.
-- **Opening.** The default application comes from `mimeapps.list`, then `mimeinfo.cache`.
-  **Open with → Choose application** shows Arke's chooser and can set the default for that
-  type. We do not use `OpenURI(ask)` for this: on some compositors the request is accepted
-  but no chooser appears. **More options** lists desktop actions that take the selected item
+- **Opening.** Markdown can use a plain-text editor when it has no dedicated handler. If no
+  default is available, opening a file offers an application chooser. Search by name, desktop
+  ID or executable even when other applications are collapsed. Enter opens the first match
+  once; check **Always use** to change the default for this file type only. **Choose an
+  executable** opens the file once without changing defaults. **More options** lists desktop actions that take the selected item
   and do something other than open it normally, plus installed Dolphin service menus and
   Nautilus scripts. If none apply, **More options** is omitted. Ordinary application
   launchers stay under **Open with**. **Show in the file manager** explicitly asks the
   desktop to reveal the item (`org.freedesktop.FileManager1.ShowItems`).
   The **Open folders in Arke** switch changes the user's MIME defaults, retaining alternatives.
+- **Terminal.** Open in Terminal starts in the chosen folder. It honors `$TERMINAL` first,
+  then tries desktop terminal launchers and installed terminal emulators on `PATH`.
 
 ## Session integration
 

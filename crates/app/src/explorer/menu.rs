@@ -2177,11 +2177,14 @@ impl Explorer {
                 item(lab("refresh", t!("menu.refresh")), Some("F5"), C::Refresh),
                 MenuEntry::Separator,
                 item(lab("copy_path", t!("menu.copy_path")), None, C::CopyPath),
-                item(
-                    lab("open_explorer", t!("menu.open_in_explorer")),
-                    None,
-                    C::RevealInExplorer,
-                ),
+            ]);
+            #[cfg(windows)]
+            entries.push(item(
+                lab("open_explorer", t!("menu.open_in_explorer")),
+                None,
+                C::RevealInExplorer,
+            ));
+            entries.extend([
                 item(
                     lab("terminal", t!("menu.open_terminal")),
                     None,
@@ -5310,13 +5313,21 @@ mod access_tests {
         ),
         (
             "background",
-            "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_add \
-         props more undo",
+            if cfg!(windows) {
+                "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_add \
+         props more undo"
+            } else {
+                "new paste redo_op view sort_by refresh copy_path terminal fav_add props more undo"
+            },
         ),
         (
             "background_rm",
-            "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_remove \
-         props more undo",
+            if cfg!(windows) {
+                "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_remove \
+         props more undo"
+            } else {
+                "new paste redo_op view sort_by refresh copy_path terminal fav_remove props more undo"
+            },
         ),
         ("view_sub", "view_details view_icons view_columns"),
         ("new_bg", "new_folder new_text"),
@@ -5330,13 +5341,21 @@ mod access_tests {
         ("header", "reset_cols"),
         (
             "background_op",
-            "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_add \
-         props more undo_op",
+            if cfg!(windows) {
+                "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_add \
+         props more undo_op"
+            } else {
+                "new paste redo_op view sort_by refresh copy_path terminal fav_add props more undo_op"
+            },
         ),
         (
             "background_rm_op",
-            "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_remove \
-         props more undo_op",
+            if cfg!(windows) {
+                "new paste redo_op view sort_by refresh copy_path open_explorer terminal fav_remove \
+         props more undo_op"
+            } else {
+                "new paste redo_op view sort_by refresh copy_path terminal fav_remove props more undo_op"
+            },
         ),
     ];
 
@@ -5354,9 +5373,8 @@ mod access_tests {
          reveal=menu.reveal_in_explorer props=menu.properties more=menu.more_options \
          keep=menu.keep_on_device free=menu.free_up_space cut=menu.cut copy=menu.copy \
          rename=menu.rename delete=menu.delete paste=menu.paste undo=menu.undo \
-         undo_op=menu.undo_op redo_op=menu.redo_op refresh=menu.refresh \
-         open_explorer=menu.open_in_explorer view=menu.view view_details=menu.view_details \
-         view_icons=view.icons view_columns=settings.view_columns sort_by=settings.sort_by \
+         undo_op=menu.undo_op redo_op=menu.redo_op refresh=menu.refresh open_explorer=menu.open_in_explorer \
+         view=menu.view view_details=menu.view_details view_icons=view.icons view_columns=settings.view_columns sort_by=settings.sort_by \
          asc=settings.ascending desc=settings.descending copy_address=menu.copy_address \
          copy_as_path=menu.copy_as_path edit_address=menu.edit_address \
          clear_history=menu.clear_history reset_cols=menu.reset_column_order \

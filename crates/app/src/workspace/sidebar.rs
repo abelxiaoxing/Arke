@@ -2141,6 +2141,7 @@ impl Workspace {
                 SidebarAction::OpenTerminal(place.clone()),
             ));
         }
+        #[cfg(windows)]
         if !remote {
             items.push(row(
                 t!("menu.open_in_explorer"),

@@ -10,6 +10,7 @@
 mod autostart;
 pub(crate) mod default_manager;
 pub(crate) mod elevate;
+pub(crate) mod executable_picker;
 pub(crate) mod file_ops;
 pub(crate) mod icons;
 pub(crate) mod menu;
@@ -291,7 +292,10 @@ impl Shell for LinuxShell {
             "open must not run on the UI thread"
         );
         // The viewer's folder order of Windows has no counterpart here.
-        let (application, targets, is_dir) = opening(path)?;
+        let (application, targets, is_dir) = match opening(path) {
+            Err(ShellError::NoDefaultApp) if real(path).is_file() => return choose_app(&real(path)),
+            other => other?,
+        };
         application.open(&targets).map_err(open_error)?;
         if !is_dir && let Some(desktop::Target::File(path)) = targets.first() {
             recent::record(path);
@@ -757,32 +761,27 @@ impl Shell for LinuxShell {
 /// never shown. Background thread: asks the user.
 fn choose_app(path: &Path) -> Result<(), ShellError> {
     let is_dir = path.is_dir();
-    let mut choices = menu::open_with(path);
-    // Keep the exact choices shown. MIME associations can change while the dialog is open.
-    let apps: Vec<_> = choices
-        .iter_mut()
-        .map(|app| std::mem::take(&mut app.name))
-        .collect();
-    if apps.is_empty() {
-        return Err(ShellError::NoDefaultApp);
-    }
+    // Hold the commands alongside the same catalog shown to the user until the dialog closes.
+    let (choices, apps): (Vec<_>, Vec<_>) = menu::choose_with(path).into_iter().unzip();
     let name = path
         .file_name()
         .map_or_default(|n| n.to_string_lossy().into_owned());
     let kind = menu::kind_name(path);
     let answer =
         crate::shell_prompts::ask(crate::shell_prompts::Prompt::ChooseApp { name, apps, kind });
-    let crate::shell_prompts::Answer::App(index, always) = answer else {
-        return Ok(());
-    };
-    let app = choices.get(index).ok_or(ShellError::NoDefaultApp)?;
-    if let (true, Some(id)) = (always, &app.id) {
-        arke_platform::linux::desktop::set_default(&menu::mime_of(path), id, true)
-            .map_err(ShellError::Io)?;
+    match answer {
+        crate::shell_prompts::Answer::Executable(program) => executable_picker::launch(&program, path)?,
+        crate::shell_prompts::Answer::App(index, always) => {
+            let app = choices.get(index).ok_or(ShellError::NoFileApp)?;
+            let mut command = std::process::Command::new(&app.exe);
+            command.args(&app.args);
+            arke_platform::linux::desktop::spawn_detached(&mut command)?;
+            if let (true, Some(id)) = (always, &app.id) {
+                arke_platform::linux::desktop::set_default(&menu::mime_of(path), id, true)?;
+            }
+        }
+        _ => return Ok(()),
     }
-    let mut command = std::process::Command::new(&app.exe);
-    command.args(&app.args);
-    arke_platform::linux::desktop::spawn_detached(&mut command).map_err(ShellError::Io)?;
     if !is_dir {
         recent::record(path);
     }

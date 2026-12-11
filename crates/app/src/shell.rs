@@ -97,6 +97,10 @@ pub(crate) enum ShellError {
     #[error("{}", t!("error.no_default_app"))]
     #[cfg(target_os = "linux")]
     NoDefaultApp,
+    /// The chooser found no installed application that accepts files.
+    #[error("{}", t!("error.no_file_app"))]
+    #[cfg(target_os = "linux")]
+    NoFileApp,
     /// The default application of a file, or a terminal, couldn't start (Linux); `error` says
     /// why, in the desktop's words.
     #[error("{}", t!("error.cant_open_with", app = .app, error = .error))]

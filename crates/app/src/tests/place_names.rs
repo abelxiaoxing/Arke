@@ -11,6 +11,10 @@ use crate::shell::{Place, PlaceKind};
 const DRIVE: &str = r"Z:\";
 const SHARE: &str = r"\\nas\docs";
 
+fn file_manager_row() -> Option<&'static str> {
+    cfg!(windows).then_some("menu.open_in_explorer")
+}
+
 fn change(cx: &mut VisualTestContext, f: impl FnOnce(&mut crate::settings::Settings) + 'static) {
     cx.update(|_, cx| SettingsStore::global(cx).update(cx, |s, cx| s.update(f, cx)));
     cx.run_until_parked();
@@ -334,15 +338,13 @@ fn a_drive_menu_has_drive_things(cx: &mut TestAppContext) {
         ws.update(cx, |ws, cx| ws.place_menu_labels_for_test(&path, cx))
     };
     let drive = labels(&ws, cx, r"C:\");
-    for key in [
-        "menu.copy_path",
-        "menu.open_terminal",
-        "menu.open_in_explorer",
-        "menu.disk_cleanup",
-        "menu.properties",
-    ] {
+    let mut keys = vec!["menu.copy_path", "menu.open_terminal"];
+    keys.extend(file_manager_row());
+    keys.extend(["menu.disk_cleanup", "menu.properties"]);
+    for key in keys {
         assert!(drive.contains(&t!(key).to_string()), "{key}: {drive:?}");
     }
+
     let format = t!("menu.format_drive").to_string();
     let system = std::env::var("SystemDrive").unwrap_or_default();
     assert_eq!(
@@ -428,9 +430,15 @@ fn network_menus_keep_the_folder_order(cx: &mut TestAppContext) {
             })
             .collect()
     };
+    let expected = |mut keys: Vec<&str>| {
+        keys.push("menu.open_terminal");
+        keys.extend(file_manager_row());
+        keys.extend(["menu.copy_path", "menu.properties"]);
+        rows(&keys)
+    };
     assert_eq!(
         drawn(&ws, cx, DRIVE),
-        rows(&[
+        expected(vec![
             "open",
             "-",
             "sidebar.add_favorite",
@@ -439,15 +447,11 @@ fn network_menus_keep_the_folder_order(cx: &mut TestAppContext) {
             "sidebar.disconnect_drive",
             "sidebar.search_network",
             "-",
-            "menu.open_terminal",
-            "menu.open_in_explorer",
-            "menu.copy_path",
-            "menu.properties",
         ])
     );
     assert_eq!(
         drawn(&ws, cx, SHARE),
-        rows(&[
+        expected(vec![
             "open",
             "-",
             "sidebar.add_favorite",
@@ -456,10 +460,6 @@ fn network_menus_keep_the_folder_order(cx: &mut TestAppContext) {
             "sidebar.search_network",
             "sidebar.forget_share",
             "-",
-            "menu.open_terminal",
-            "menu.open_in_explorer",
-            "menu.copy_path",
-            "menu.properties",
         ])
     );
 

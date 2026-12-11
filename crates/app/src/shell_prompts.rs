@@ -7,6 +7,7 @@
 //! one the operation started from, as a rule), which opens [`ShellPromptDialog`]; its answer is
 //! the thread's. A window that closes while asking answers "closed", so nothing waits forever.
 
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use arke_platform::linux::fsops::{Conflict, Decision};
@@ -29,6 +30,16 @@ actions!(shell_prompt, [ShellPromptCancel, ShellPromptConfirm]);
 
 const CONTEXT: &str = "ShellPrompt";
 
+/// An installed application, in the same order as the shell's launch candidates.
+#[derive(Clone, Debug)]
+pub(crate) struct AppChoice {
+    pub name: String,
+    pub id: String,
+    pub program: String,
+    pub recommended: bool,
+    pub is_default: bool,
+}
+
 /// What the shell asks.
 #[derive(Clone, Debug)]
 pub(crate) enum Prompt {
@@ -39,7 +50,7 @@ pub(crate) enum Prompt {
     /// "Open with" where the desktop has no dialog for it: the applications to choose from.
     ChooseApp {
         name: String,
-        apps: Vec<String>,
+        apps: Vec<AppChoice>,
         /// The file's type, for "always": the sentence names it.
         kind: String,
     },
@@ -55,6 +66,8 @@ pub(crate) enum Answer {
     Password(String),
     /// The application chosen, by its number.
     App(usize, bool),
+    /// Open once with the executable selected by the user.
+    Executable(PathBuf),
     /// The window closed, or the dialog was dismissed.
     Closed,
 }
@@ -157,6 +170,10 @@ pub(crate) struct ShellPromptDialog {
     /// "Open with": the choice is to be the default for the type.
     always: bool,
     focus: FocusHandle,
+    expanded: bool,
+    picking: bool,
+    picker_error: Option<String>,
+    search: Option<Entity<TextInput>>,
     password: Option<Entity<TextInput>>,
     _input: Option<Subscription>,
 }
@@ -172,6 +189,7 @@ impl Focusable for ShellPromptDialog {
 impl ShellPromptDialog {
     pub(crate) fn new(prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        let mut search = None;
         let (password, input) = match &prompt {
             Prompt::Password { .. } => {
                 let password = cx.new(|cx| {
@@ -183,7 +201,14 @@ impl ShellPromptDialog {
                 window.focus(&password.focus_handle(cx), cx);
                 (Some(password), Some(input))
             }
-            Prompt::Conflict(_) | Prompt::ChooseApp { .. } => {
+            Prompt::ChooseApp { .. } => {
+                let field = cx.new(|cx| TextInput::new(t!("prompt.choose_app.search").into_owned(), cx).key_stop());
+                let input = cx.subscribe_in(&field, window, Self::on_input);
+                window.focus(&field.focus_handle(cx), cx);
+                search = Some(field);
+                (None, Some(input))
+            }
+            Prompt::Conflict(_) => {
                 window.focus(&focus, cx);
                 (None, None)
             }
@@ -194,6 +219,10 @@ impl ShellPromptDialog {
             all: false,
             always: false,
             focus,
+            search,
+            expanded: false,
+            picking: false,
+            picker_error: None,
             password,
             _input: input,
         }
@@ -209,6 +238,7 @@ impl ShellPromptDialog {
         match event {
             InputEvent::Confirm => self.confirm(cx),
             InputEvent::Cancel => self.cancel(cx),
+            InputEvent::Changed if self.search.is_some() => cx.notify(),
             InputEvent::Changed => {}
         }
     }
@@ -226,6 +256,12 @@ impl ShellPromptDialog {
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
+        if let Prompt::ChooseApp { apps, .. } = &self.prompt {
+            if let Some(index) = self.app_matches(apps, &self.query(cx)).first() {
+                self.answer(Answer::App(*index, self.always), cx);
+            }
+            return;
+        }
         let password = self
             .password
             .as_ref()
@@ -315,30 +351,93 @@ impl ShellPromptDialog {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.cancel(cx)))
     }
 
-    /// The applications to choose from.
-    fn app_rows(
-        &self,
-        apps: &[String],
-        kind: &str,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
+    fn query(&self, cx: &App) -> String {
+        self.search.as_ref().expect("chooser has search").read(cx).committed_text()
+    }
+
+    /// Sort search hits by exact, prefix, then substring match; keep the desktop's order
+    /// within each rank. Return original indices, not positions in the filtered list.
+    fn app_matches(&self, apps: &[AppChoice], query: &str) -> Vec<usize> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return apps.iter().enumerate()
+                .filter(|(_, app)| self.expanded || app.recommended || app.is_default)
+                .map(|(i, _)| i).collect();
+        }
+        let mut hits: Vec<_> = apps.iter().enumerate().filter_map(|(i, app)| {
+            let rank = [&app.name, &app.id, &app.program].into_iter().filter_map(|s| {
+                let field = s.to_lowercase();
+                if field == query { Some(0) }
+                else if field.starts_with(&query) { Some(1) }
+                else if field.contains(&query) { Some(2) }
+                else { None }
+            }).min()?;
+            Some((rank, i))
+        }).collect();
+        hits.sort_unstable();
+        hits.into_iter().map(|(_, i)| i).collect()
+    }
+
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        self.picking = true;
+        self.picker_error = None;
+        cx.notify();
         let dialog = cx.entity().downgrade();
-        div()
-            .id("shell-prompt-apps")
-            .key_context(BUTTONS_CONTEXT)
-            .flex()
-            .flex_col()
-            .gap(theme::s_4())
-            .max_h(theme::scaled_px(320.))
-            .overflow_scroll()
-            .children(apps.iter().enumerate().map(|(index, name)| {
-                Button::new(("shell-prompt-app", index), name.clone())
-                    .size(ButtonSize::Regular)
-                    .key_stop()
+        cx.defer(move |cx| {
+            crate::platform::linux::executable_picker::pick(cx, move |result, cx| {
+                let _ = dialog.update(cx, |this, cx| {
+                    this.picking = false;
+                    if this.leaving { return; }
+                    match result {
+                        Ok(Some(path)) => this.answer(Answer::Executable(path), cx),
+                        Ok(None) => {},
+                        Err(message) => this.picker_error = Some(message),
+                    }
+                    cx.notify();
+                });
+            });
+        });
+    }
+
+    fn app_rows(&self, apps: &[AppChoice], kind: &str, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let dialog = cx.entity().downgrade();
+        let search = self.search.as_ref().expect("chooser has search");
+        let query = self.query(cx);
+        let searching = !query.trim().is_empty();
+        let hits = self.app_matches(apps, &query);
+        let rows = div().id("shell-prompt-apps")
+            .flex().flex_col().gap(theme::s_4()).max_h(theme::scaled_px(224.)).overflow_y_scroll()
+            .when(hits.is_empty() && searching, |rows| rows.child(t!("prompt.choose_app.no_results").into_owned()))
+            .children(hits.into_iter().map(|index| {
+                let app = &apps[index];
+                Button::new(("shell-prompt-app", index), app.name.clone())
+                    .size(ButtonSize::Regular).key_stop()
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.answer(Answer::App(index, this.always), cx);
-                    }))
-            }))
+                    })).into_div().when(app.is_default, |row| {
+                        let badge = t!("prompt.choose_app.default").into_owned();
+                        row.aria_description(badge.clone()).child(div()
+                            .debug_selector(|| "shell-prompt-default".into())
+                            .rounded(theme::r_4()).bg(theme::fill_disabled()).px(theme::s_4())
+                            .child(badge))
+                    })
+            }));
+        div().flex().flex_col().gap(theme::s_8())
+            .child(field(search, window, cx))
+            .child(div().key_context(BUTTONS_CONTEXT).flex().flex_col().gap(theme::s_4())
+            .child(rows)
+            .when(apps.iter().any(|a| !a.recommended && !a.is_default), |body| {
+                let text = if self.expanded { t!("prompt.choose_app.collapse") } else { t!("prompt.choose_app.expand") };
+                body.child(Button::new("shell-prompt-expand", text.into_owned()).key_stop()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        // An explicit disclosure switches from filtering back to browsing.
+                        if let Some(search) = &this.search {
+                            search.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                        this.expanded = !this.expanded;
+                        cx.notify();
+                    })))
+            })
             .child(
                 Checkbox::new(
                     "shell-prompt-always",
@@ -352,7 +451,8 @@ impl ShellPromptDialog {
                         cx.notify();
                     });
                 }),
-            )
+            ))
+            .children(self.picker_error.clone().map(|message| div().text_color(theme::danger()).child(message)))
     }
 }
 
@@ -408,11 +508,15 @@ impl Render for ShellPromptDialog {
                     ))
             }
             Prompt::ChooseApp { apps, kind, .. } => {
-                panel.child(self.app_rows(apps, kind, cx)).buttons(
+                panel.child(self.app_rows(apps, kind, window, cx)).buttons(
                     div()
                         .key_context(BUTTONS_CONTEXT)
                         .flex()
                         .justify_end()
+                        .flex_wrap().gap(theme::s_8())
+                        .child(Button::new("shell-prompt-browse", t!("prompt.choose_app.browse").into_owned())
+                            .size(ButtonSize::Regular).key_stop().disabled(self.picking)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.browse(cx))))
                         .child(Self::cancel_button(cx).size(ButtonSize::Regular).key_stop()),
                 )
             }

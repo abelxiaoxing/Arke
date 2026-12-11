@@ -4,6 +4,7 @@
 //! "Associations Between MIME Types and Applications"). Nothing goes through a shell: the
 //! program is started with its arguments, one each, as they are read here.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,17 @@ pub struct Application {
     entry: Group,
     /// The locale `name` was read in; the other translated values are read in it too.
     locale: String,
+}
+
+/// A chooser row. Being listed as an installed application does not make it a handler.
+#[derive(Debug)]
+pub struct AppCandidate {
+    /// The entry whose command opens the selected file.
+    pub app: Application,
+    /// Associated with the requested type (including its plain-text fallback).
+    pub recommended: bool,
+    /// The handler ordinary Open would actually use, if it is visible in the chooser.
+    pub is_default: bool,
 }
 
 /// Why a file can't be opened with its default application. The text is for logs and tests;
@@ -267,16 +279,46 @@ fn fallback_type(name: &str) -> &'static str {
     }
 }
 
-/// The application the desktop opens files of `mime` with by default: the first of the
-/// `Default Applications` of the `mimeapps.list` files, the user's before the system's, that is
-/// installed. Associations the user removed count for the files after theirs. The types of the
-/// files' associations not listed as defaults (M2), nor is an application's own `MimeType`.
+/// The first usable handler: exact defaults, added associations, cache and advertised types,
+/// then the same sources for `text/plain` if this is a more specific text type.
 pub fn default_application(
     mime: &str,
     dirs: &Dirs,
     locale: &str,
 ) -> Result<Application, OpenError> {
-    let files: Vec<PathBuf> = dirs
+    resolve(mime, dirs, locale, Selection::Default, 1)?
+        .pop()
+        .map(|candidate| candidate.app)
+        .ok_or_else(|| OpenError::NoDefault {
+            mime: mime.to_owned(),
+        })
+}
+
+fn id_stem(id: &str) -> &str {
+    id.strip_suffix(".desktop").unwrap_or(id)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Default,
+    Shortcuts,
+    Chooser,
+}
+
+/// Opening and the chooser share the order and command checks. Only the explicit chooser
+/// can request other installed applications after exhausting associated handlers.
+fn resolve(
+    mime: &str,
+    dirs: &Dirs,
+    locale: &str,
+    selection: Selection,
+    limit: usize,
+) -> Result<Vec<AppCandidate>, OpenError> {
+    let mut apps = Vec::new();
+    if limit == 0 {
+        return Ok(apps);
+    }
+    let lists: Vec<_> = dirs
         .config
         .iter()
         .map(|dir| dir.join("mimeapps.list"))
@@ -285,57 +327,111 @@ pub fn default_application(
                 .iter()
                 .map(|dir| dir.join("applications/mimeapps.list")),
         )
+        .filter_map(|file| std::fs::read_to_string(file).ok().map(|s| Ini::parse(&s)))
         .collect();
-    let mut removed: Vec<String> = Vec::new();
-    let mut named: Option<(String, PathBuf)> = None;
-    for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let ini = Ini::parse(&text);
-        if let Some(group) = ini.group("Removed Associations") {
-            removed.extend(group.get_list(mime, locale));
-        }
-        let Some(defaults) = ini.group("Default Applications") else {
-            continue;
-        };
-        for id in defaults.get_list(mime, locale) {
-            if removed.contains(&id) {
+    let plain = (mime.starts_with("text/") && mime != "text/plain").then_some("text/plain");
+    let mut removed = HashSet::new();
+    let mut seen = HashSet::new();
+    // Whether Exec accepts one target depends on its field codes, not the name of the file.
+    let target = [Target::File(PathBuf::new())];
+    let mut first_error = None;
+    let mut found_default = false;
+    let tiers = std::iter::once(mime).chain(plain).map(Some);
+    for ty in tiers.chain((selection == Selection::Chooser).then_some(None)) {
+        for (id, explicit_default) in handler_ids(ty, &lists, dirs, locale, &mut removed) {
+            if !seen.insert(id_stem(&id).to_owned()) {
                 continue;
             }
-            if let Some(application) = application(&id, &dirs.data, locale) {
-                return Ok(application);
+            let Some(app) = application(&id, &dirs.data, locale) else {
+                if explicit_default && selection == Selection::Default {
+                    first_error.get_or_insert_with(|| OpenError::Missing {
+                        id,
+                        mime: mime.to_owned(),
+                    });
+                }
+                continue;
+            };
+            let hidden = app.entry.get_bool("NoDisplay", locale) == Some(true);
+            if hidden && selection == Selection::Shortcuts {
+                continue;
             }
-            if named.is_none() {
-                named = Some((id, file.clone()));
+            if let Err(error) = app.command(&target) {
+                first_error.get_or_insert(error);
+                continue;
+            }
+            let recommended = ty.is_some();
+            let is_default = recommended && !found_default;
+            found_default |= is_default;
+            // An explicitly associated NoDisplay handler can be the default without being
+            // shown. Don't accidentally badge its first visible alternative as the default.
+            if hidden && selection == Selection::Chooser {
+                continue;
+            }
+            apps.push(AppCandidate {
+                app,
+                recommended,
+                is_default,
+            });
+            if apps.len() == limit {
+                return Ok(apps);
             }
         }
     }
-    // No `mimeapps.list` says: the desktops' cache of the `applications` folders
-    // (`mimeinfo.cache`, what `update-desktop-database` writes) is the last resort, as it is
-    // for `xdg-mime` and `xdg-open`; its first installed application is the default.
-    for dir in &dirs.data {
-        let Ok(cache) = std::fs::read_to_string(dir.join("applications/mimeinfo.cache")) else {
-            continue;
-        };
-        for id in cache_default(&cache, mime) {
-            if removed.contains(&id) {
-                continue;
+    if apps.is_empty() && let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(apps)
+}
+
+/// One specificity tier (`None`: other visible applications). Apply removals as we descend
+/// through association files, not retroactively to higher-priority choices. Carry removals on
+/// to less specific types so an explicitly removed Markdown editor doesn't reappear there.
+fn handler_ids<'a>(
+    mime: Option<&'a str>,
+    lists: &[Ini],
+    dirs: &'a Dirs,
+    locale: &'a str,
+    removed: &'a mut HashSet<String>,
+) -> impl Iterator<Item = (String, bool)> + use<'a> {
+    let (mut defaults, mut added) = (Vec::new(), Vec::new());
+    if let Some(mime) = mime {
+        for ini in lists {
+            if let Some(group) = ini.group("Removed Associations") {
+                for id in group.get_list(mime, locale) {
+                    removed.insert(id_stem(&id).to_owned());
+                }
             }
-            if let Some(application) = application(&id, &dirs.data, locale) {
-                return Ok(application);
+            for (section, ids) in [
+                ("Default Applications", &mut defaults),
+                ("Added Associations", &mut added),
+            ] {
+                if let Some(group) = ini.group(section) {
+                    ids.extend(
+                        group.get_list(mime, locale).into_iter().filter(|id| !removed.contains(id_stem(id))),
+                    );
+                }
             }
         }
     }
-    Err(match named {
-        Some((id, _)) => OpenError::Missing {
-            id,
-            mime: mime.to_owned(),
-        },
-        None => OpenError::NoDefault {
-            mime: mime.to_owned(),
-        },
+    // Don't scan applications if an earlier source already fills the request.
+    let cached = mime.into_iter().flat_map(move |mime| {
+        dirs.data.iter().flat_map(move |dir| {
+            std::fs::read_to_string(dir.join("applications/mimeinfo.cache"))
+                .map(|cache| cache_default(&cache, mime))
+                .unwrap_or_default()
+        })
+    });
+    let scanned = std::iter::once_with(move || {
+        let mut found = entries_with(mime, dirs, locale);
+        found.sort_by_cached_key(|id| id.to_lowercase());
+        found
     })
+    .flatten();
+    let advertised = cached.chain(scanned).filter(move |id| !removed.contains(id_stem(id)));
+    defaults
+        .into_iter()
+        .map(|id| (id, true))
+        .chain(added.into_iter().chain(advertised).map(|id| (id, false)))
 }
 
 /// The ids a `mimeinfo.cache` lists for `mime`, in its order.
@@ -352,68 +448,44 @@ fn cache_default(cache: &str, mime: &str) -> Vec<String> {
         })
 }
 
-/// Every application the desktop can open the type with, best first: the user's default, the
-/// ones the user added associations for, then the rest by name. Entries that say they aren't to
-/// be shown, or want a terminal, are left out. At most `limit`.
+/// Visible applications with a usable file command, in the same order as [`default_application`].
 pub fn applications_for(mime: &str, dirs: &Dirs, locale: &str, limit: usize) -> Vec<Application> {
-    let mut ordered: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-    let files: Vec<PathBuf> = dirs
-        .config
-        .iter()
-        .map(|dir| dir.join("mimeapps.list"))
-        .chain(
-            dirs.data
-                .iter()
-                .map(|dir| dir.join("applications/mimeapps.list")),
-        )
-        .collect();
-    for file in &files {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            continue;
-        };
-        let ini = Ini::parse(&text);
-        if let Some(group) = ini.group("Removed Associations") {
-            removed.extend(group.get_list(mime, locale));
-        }
-        for section in ["Default Applications", "Added Associations"] {
-            if let Some(group) = ini.group(section) {
-                ordered.extend(group.get_list(mime, locale));
-            }
-        }
-    }
-    if let Ok(default) = default_application(mime, dirs, locale) {
-        ordered.insert(0, default.id);
-    }
-    // Every entry that lists the type, from the first folder that has the file (the user's
-    // override a system ones). The scan is kept for a while: a menu asks on the UI thread, and
-    // the folders don't change under it.
-    let mut found = entries_with(mime, dirs, locale);
-    found.retain(|id| !removed.contains(id));
-    found.sort_by_key(|id| id.to_lowercase());
-    ordered.extend(found);
-    // One entry once, whichever way it was named (`foo` or `foo.desktop`).
-    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    let mut out: Vec<Application> = Vec::new();
-    for id in ordered {
-        if removed.contains(&id) {
-            continue;
-        }
-        if let Some(application) = application(&id, &dirs.data, locale)
-            && seen.insert(application.file.clone())
-        {
-            out.push(application);
-            if out.len() >= limit {
-                break;
-            }
-        }
-    }
-    out
+    resolve(mime, dirs, locale, Selection::Shortcuts, limit)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|candidate| candidate.app)
+        .collect()
 }
 
-/// The ids of the entries that list `mime`, from a scan of the `applications` folders that is
-/// kept for some seconds (a menu asks on the UI thread, and the folders don't change under it).
-fn entries_with(mime: &str, dirs: &Dirs, locale: &str) -> Vec<String> {
+/// All associations first, then the remaining installed applications with local file commands.
+pub fn chooser_applications(mime: &str, dirs: &Dirs, locale: &str) -> Vec<AppCandidate> {
+    resolve(mime, dirs, locale, Selection::Chooser, usize::MAX).unwrap_or_default()
+}
+
+/// Include desktop entries in subdirectories. Follow file symlinks (e.g. exported apps),
+/// but not directory symlinks, which can form cycles.
+fn desktop_files(root: &Path) -> impl Iterator<Item = PathBuf> {
+    let mut stack: Vec<_> = std::fs::read_dir(root).ok().into_iter().collect();
+    std::iter::from_fn(move || loop {
+        let Some(entry) = stack.last_mut()?.next() else {
+            stack.pop();
+            continue;
+        };
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|ty| ty.is_dir()) {
+            if let Ok(dir) = std::fs::read_dir(path) {
+                stack.push(dir);
+            }
+        } else if path.extension().is_some_and(|e| e == "desktop") && path.is_file() {
+            return Some(path);
+        }
+    })
+}
+
+/// Visible desktop entries advertising `mime`, or all visible entries if no type is supplied.
+/// Cache the scan briefly because the shortcuts menu asks on the UI thread.
+fn entries_with(mime: Option<&str>, dirs: &Dirs, locale: &str) -> Vec<String> {
     type Scan = (std::time::Instant, String, Vec<(String, Vec<String>)>);
     static SCAN: parking_lot::Mutex<Option<Scan>> = parking_lot::Mutex::new(None);
     const KEEP: std::time::Duration = std::time::Duration::from_secs(10);
@@ -431,18 +503,13 @@ fn entries_with(mime: &str, dirs: &Dirs, locale: &str) -> Vec<String> {
         let mut seen = std::collections::HashSet::new();
         let mut found: Vec<(String, Vec<String>)> = Vec::new();
         for dir in &dirs.data {
-            let Ok(read) = std::fs::read_dir(dir.join("applications")) else {
-                continue;
-            };
-            for entry in read.flatten() {
-                let path = entry.path();
-                if path.extension().is_none_or(|e| e != "desktop") || !path.is_file() {
+            let root = dir.join("applications");
+            for path in desktop_files(&root) {
+                let Some(relative) = path.strip_prefix(&root).ok().and_then(Path::to_str) else {
                     continue;
-                }
-                let id = path
-                    .file_stem()
-                    .map_or_default(|s| s.to_string_lossy().into_owned());
-                if id.is_empty() || !seen.insert(id.clone()) {
+                };
+                let id = relative.replace('/', "-");
+                if !seen.insert(id.clone()) {
                     continue;
                 }
                 let Ok(text) = std::fs::read_to_string(&path) else {
@@ -467,7 +534,14 @@ fn entries_with(mime: &str, dirs: &Dirs, locale: &str) -> Vec<String> {
     scan.as_ref().map_or_else(Vec::new, |(_, _, found)| {
         found
             .iter()
-            .filter(|(_, types)| types.iter().any(|t| t == mime))
+            .filter(|(_, types)| match mime {
+                Some(mime) => types.iter().any(|t| t == mime),
+                // A scheme-only registration is not an unassociated local-file opener,
+                // even if its URL command takes %U and the entry forgot NoDisplay.
+                None => {
+                    types.is_empty() || types.iter().any(|t| !t.starts_with("x-scheme-handler/"))
+                }
+            })
             .map(|(id, _)| id.clone())
             .collect()
     })
@@ -490,24 +564,35 @@ pub struct Action {
 /// for one that says it doesn't exist, isn't an application, or wants a program the system
 /// hasn't (`TryExec`).
 fn application(id: &str, data: &[PathBuf], locale: &str) -> Option<Application> {
-    let names: Vec<String> = std::iter::once(id.to_owned())
-        .chain(
-            id.match_indices('-')
-                .map(|(at, _)| format!("{}{}{}", &id[..at], '/', &id[at + 1..])),
-        )
-        .collect();
-    // The id names the entry without its suffix (`foo` is `foo.desktop`); some files write the
-    // suffix in their associations, so both are looked for.
-    data.iter()
-        .flat_map(|dir| {
-            names.iter().flat_map(move |name| {
-                [
-                    dir.join("applications").join(format!("{name}.desktop")),
-                    dir.join("applications").join(name),
-                ]
-            })
-        })
-        .find_map(|file| read_application(id, &file, locale))
+    if id.contains('/') {
+        return None;
+    }
+    let id = if id.ends_with(".desktop") {
+        std::borrow::Cow::Borrowed(id)
+    } else {
+        std::borrow::Cow::Owned(format!("{id}.desktop"))
+    };
+    let file = data
+        .iter()
+        .find_map(|dir| entry_path(&dir.join("applications"), &id))?;
+    read_application(&id, &file, locale)
+}
+
+/// Dashes in a desktop-file ID can be literal dashes or directory separators. Prefer a
+/// direct match, and descend only through prefixes that actually exist as directories.
+fn entry_path(dir: &Path, id: &str) -> Option<PathBuf> {
+    let direct = dir.join(id);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    id.match_indices('-').find_map(|(at, _)| {
+        let (prefix, suffix) = (&id[..at], &id[at + 1..]);
+        if matches!(prefix, "" | "." | "..") {
+            return None;
+        }
+        let sub = dir.join(prefix);
+        sub.is_dir().then(|| entry_path(&sub, suffix)).flatten()
+    })
 }
 
 /// One desktop entry, if it is an application that can be started.
@@ -591,8 +676,8 @@ pub fn expand_exec(
             }
             // A word with a code inside it, else the word as it is.
             other => {
-                if let Some(word) = expanded(other, targets) {
-                    takes_target = true;
+                if let Some((word, used_target)) = expanded(other, targets) {
+                    takes_target |= used_target;
                     command.arg(word);
                 } else {
                     command.arg(other);
@@ -611,19 +696,9 @@ impl Application {
     /// field codes expanded, run from its `Path` folder. `Err` when the entry can't be started
     /// here ([`OpenError`]).
     pub fn command(&self, targets: &[Target]) -> Result<Command, OpenError> {
-        self.command_of("Desktop Entry", "Exec", targets)
-    }
-
-    /// [`command`] of one of the entry's groups: the entry's own `Exec`, or an action's
-    /// ([`Action`]). `Terminal` and `Path` are the entry's, whoever runs.
-    fn command_of(&self, group: &str, key: &str, targets: &[Target]) -> Result<Command, OpenError> {
         let locale = &self.locale;
         let whole = &self.entry;
-        let exec_group = self
-            .file_of()
-            .and_then(|ini| ini.group(group).cloned())
-            .unwrap_or_else(|| whole.clone());
-        let Some(exec) = exec_group.get(key, locale) else {
+        let Some(exec) = whole.get("Exec", locale) else {
             return Err(if whole.get_bool("DBusActivatable", locale) == Some(true) {
                 OpenError::DbusOnly {
                     app: self.name.clone(),
@@ -798,8 +873,8 @@ pub fn open_url(url: &str) -> Result<(), OpenError> {
 /// Why no terminal could be started.
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalError {
-    /// No terminal emulator is known: neither `$TERMINAL` nor `xdg-terminal-exec` is there.
-    #[error("no terminal emulator is known: set $TERMINAL, or install xdg-terminal-exec")]
+    /// Neither a configured terminal nor a known emulator was found.
+    #[error("no terminal emulator found: set $TERMINAL or install a terminal emulator")]
     None,
     /// Starting it failed.
     #[error("starting {program} failed: {source}")]
@@ -815,31 +890,34 @@ pub enum TerminalError {
 /// The shells that typing a name in the address bar means a terminal for.
 const SHELLS: &[&str] = &["bash", "sh", "zsh", "fish", "dash", "ksh", "csh", "tcsh"];
 
-/// Starts a terminal emulator with `dir` as its folder: the one the user named in `$TERMINAL`
-/// (a command line), else the desktop's own, `xdg-terminal-exec`, which asks the desktop's
-/// setting. Returns once it has started.
+/// Starts the configured terminal in `dir`, or a known emulator on PATH if none is configured.
 pub fn open_terminal(dir: &Path) -> Result<(), TerminalError> {
-    let Some(mut words) = terminal_command() else {
-        return Err(TerminalError::None);
-    };
-    let program = words.remove(0);
-    let name = program.to_string_lossy().into_owned();
-    let mut command = Command::new(program);
-    command.args(words).current_dir(dir);
+    let mut command = terminal_command(
+        dir,
+        std::env::var_os("TERMINAL").as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )?;
     spawn_detached(&mut command).map_err(|source| TerminalError::Spawn {
-        program: name,
+        program: command.get_program().to_string_lossy().into_owned(),
         source,
     })
 }
 
-/// The command line of the user's terminal (`$TERMINAL`), else `xdg-terminal-exec` where it is
-/// installed, else `None`.
-fn terminal_command() -> Option<Vec<OsString>> {
-    let user = std::env::var_os("TERMINAL")
-        .filter(|value| !value.is_empty())
-        .map(|line| split_words(&line))
-        .filter(|words| !words.is_empty());
-    user.or_else(|| on_path(OsStr::new("xdg-terminal-exec")).map(|program| vec![program]))
+fn terminal_command(
+    dir: &Path,
+    terminal: Option<&OsStr>,
+    path: Option<&OsStr>,
+) -> Result<Command, TerminalError> {
+    // Respect an explicit command (including its arguments and any spawn error). Otherwise
+    // prefer the desktop's launcher and the distribution's alternative to a specific emulator.
+    let mut words = terminal.map(split_words).unwrap_or_default().into_iter();
+    let program = match words.next() {
+        Some(program) => program,
+        None => terminal_on_path(path.ok_or(TerminalError::None)?).ok_or(TerminalError::None)?,
+    };
+    let mut command = Command::new(program);
+    command.args(words).current_dir(dir);
+    Ok(command)
 }
 
 /// A command line typed in the address bar, run in `dir`: its first word is the program (found
@@ -867,13 +945,31 @@ pub fn run_in(command_line: &str, dir: &Path) -> std::io::Result<()> {
     spawn_detached(&mut command)
 }
 
-/// Where a program of that name is on the PATH, if it is.
-fn on_path(program: &OsStr) -> Option<OsString> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|file| file.is_file())
-        .map(PathBuf::into_os_string)
+fn terminal_on_path(path: &OsStr) -> Option<OsString> {
+    const CANDIDATES: &[&str] = &[
+        "xdg-terminal-exec",
+        "x-terminal-emulator",
+        "foot",
+        "kitty",
+        "alacritty",
+        "wezterm",
+        "ghostty",
+        "konsole",
+        "gnome-terminal",
+        "xfce4-terminal",
+        "xterm",
+    ];
+    CANDIDATES.iter().find_map(|name| {
+        std::env::split_paths(path).find_map(|dir| {
+            let file = dir.join(name);
+            let meta = file.metadata().ok()?;
+            if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+            // Changing to the requested folder must not redirect a relative PATH match.
+            std::path::absolute(file).ok().map(PathBuf::into_os_string)
+        })
+    })
 }
 
 /// Splits a command line as a shell reads it: words between spaces, and a stretch in single
@@ -933,19 +1029,38 @@ pub fn split_words(line: &OsStr) -> Vec<OsString> {
 }
 
 /// A word with a code inside it (`--file=%f`, `--url=%u`), which the specification leaves to
-/// the applications: the first target, in its place. `None` for a word with no code in it.
-fn expanded(word: &str, targets: &[Target]) -> Option<OsString> {
-    let target = targets.first()?;
-    let (code, value) = if word.contains("%f") || word.contains("%F") {
-        ("%f", target.argument())
-    } else if word.contains("%u") || word.contains("%U") {
-        ("%u", OsString::from(target.as_url()))
-    } else {
+/// the applications: the first target, in its place. `%%` is a literal percent, not the
+/// start of a target code. Return the expanded argument and whether a target was used.
+fn expanded(word: &str, targets: &[Target]) -> Option<(OsString, bool)> {
+    let mut codes = word.match_indices('%');
+    let mut output = OsString::new();
+    let mut start = 0;
+    let mut used_target = false;
+    while let Some((at, _)) = codes.next() {
+        let value = match word.as_bytes().get(at + 1) {
+            Some(b'%') => {
+                codes.next(); // the second percent belongs to this escape
+                OsString::from("%")
+            }
+            Some(b'f' | b'F') if !targets.is_empty() => {
+                used_target = true;
+                targets[0].argument()
+            }
+            Some(b'u' | b'U') if !targets.is_empty() => {
+                used_target = true;
+                targets[0].as_url().into()
+            }
+            _ => continue,
+        };
+        output.push(&word[start..at]);
+        output.push(value);
+        start = at + 2;
+    }
+    if start == 0 {
         return None;
-    };
-    Some(std::ffi::OsString::from(
-        word.replace(code, &value.to_string_lossy()),
-    ))
+    }
+    output.push(&word[start..]);
+    Some((output, used_target))
 }
 
 /// The words of an `Exec` line: separated by spaces outside double quotes, with the
@@ -1338,6 +1453,89 @@ mod tests {
         assert_eq!(words("a\\"), ["a\\"]);
     }
 
+    #[test]
+    fn markdown_without_a_default_opens_with_a_plain_text_handler() {
+        let (_tmp, dirs) = setup();
+        desktop(&dirs, "no-file.desktop", "No File", "Exec=no-file\n");
+        std::fs::remove_file(dirs.config[1].join("mimeapps.list")).unwrap();
+        std::fs::write(
+            dirs.data[0].join("applications/mimeinfo.cache"),
+            "[MIME Cache]\ntext/plain=term.desktop;no-file.desktop;org.system.Editor.desktop;\n",
+        )
+        .unwrap();
+        let path = Path::new("/docs/meeting notes.md");
+        let app = default_for(path, false, &dirs, "").unwrap();
+        let command = app.command(&[Target::File(path.to_owned())]).unwrap();
+        assert_eq!(words_of(&command), ("sys-edit".into(), vec!["file:///docs/meeting%20notes.md".into()]));
+        let chooser = chooser_applications("text/markdown", &dirs, "");
+        assert!(chooser[0].is_default && chooser[0].recommended);
+        assert_eq!(chooser[0].app.id, app.id);
+        assert!(chooser[1..].iter().all(|row| !row.is_default && !row.recommended));
+        assert!(applications_for("application/octet-stream", &dirs, "", 1).is_empty());
+    }
+
+    #[test]
+    fn markdown_associations_precede_plain_text_and_respect_removals() {
+        let (_tmp, dirs) = setup();
+        for id in ["blocked", "scanned", "cached"] {
+            desktop(&dirs, &format!("{id}.desktop"), id, "Exec=view %f\nMimeType=text/markdown;text/plain;\n");
+        }
+        std::fs::write(
+            dirs.config[0].join("mimeapps.list"),
+            "[Removed Associations]\ntext/markdown=blocked.desktop;\n\
+             [Added Associations]\ntext/markdown=mine.desktop;\ntext/plain=blocked;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dirs.config[1].join("mimeapps.list"),
+            "[Removed Associations]\ntext/markdown=mine.desktop;\n\
+             [Default Applications]\ntext/plain=org.system.Editor.desktop;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dirs.data[0].join("applications/mimeinfo.cache"),
+            "[MIME Cache]\ntext/markdown=blocked.desktop;cached.desktop;\n",
+        )
+        .unwrap();
+        let app = default_for(Path::new("/docs/notes.md"), false, &dirs, "").unwrap();
+        assert_eq!(app.id, "mine.desktop");
+        let apps = applications_for("text/markdown", &dirs, "", 8);
+        let names: Vec<_> = apps.iter().map(|app| app.name.as_str()).collect();
+        assert_eq!(names, ["My Editor", "cached", "scanned", "System Editor"]);
+        let choices = chooser_applications("text/markdown", &dirs, "");
+        let recommended: Vec<_> = choices
+            .iter()
+            .take_while(|row| row.recommended)
+            .map(|row| row.app.name.as_str())
+            .collect();
+        assert_eq!(recommended, names);
+        let others: Vec<_> = choices[recommended.len()..]
+            .iter()
+            .map(|row| {
+                assert!(!row.recommended && !row.is_default);
+                row.app.id.as_str()
+            })
+            .collect();
+        assert_eq!(others, ["player.desktop", "sub-dir.desktop"]);
+        assert_eq!(choices.iter().filter(|row| row.is_default).count(), 1);
+        assert!(choices[0].is_default);
+    }
+
+    #[test]
+    fn hidden_default_does_not_badge_another_visible_handler() {
+        let (_tmp, dirs) = setup();
+        desktop(&dirs, "private.desktop", "Private", "NoDisplay=true\nExec=view %F\n");
+        std::fs::write(
+            dirs.config[0].join("mimeapps.list"),
+            "[Default Applications]\ntext/plain=private.desktop;mine.desktop;\n",
+        ).unwrap();
+        assert_eq!(default_application("text/plain", &dirs, "").unwrap().id, "private.desktop");
+        let choices = chooser_applications("text/plain", &dirs, "");
+        assert_eq!(choices[0].app.id, "mine.desktop");
+        assert!(choices[0].recommended);
+        assert!(choices.iter().all(|row| !row.is_default && row.app.id != "private.desktop"));
+    }
+
     /// A file is opened by its type's application, with the desktop's files as this test laid
     /// them out in `setup`; the real desktop's files are not consulted.
     #[test]
@@ -1359,20 +1557,41 @@ mod tests {
         ));
     }
 
-    /// With neither a terminal of the user's nor the desktop's, it says so; and a shell typed
-    /// in the address bar asks for a terminal, as running it alone would show nothing.
     #[test]
-    fn without_a_terminal_it_says_so() {
+    fn terminal_discovery_prefers_configured_choices() {
         let tmp = tempfile::tempdir().unwrap();
-        let user = std::env::var_os("TERMINAL").filter(|value| !value.is_empty());
-        if user.is_none() && on_path(std::ffi::OsStr::new("xdg-terminal-exec")).is_none() {
-            assert!(matches!(
-                open_terminal(tmp.path()),
-                Err(TerminalError::None)
-            ));
-            let error = run_in("bash", tmp.path()).unwrap_err();
-            assert_eq!(error.to_string(), TerminalError::None.to_string());
+        let bin = tmp.path();
+        let cwd = bin.join("working folder");
+        let select = |terminal: Option<&OsStr>| terminal_command(&cwd, terminal, Some(bin.as_os_str()));
+        std::fs::create_dir(bin.join("foot")).unwrap();
+        std::fs::write(bin.join("xdg-terminal-exec"), "").unwrap();
+        std::fs::set_permissions(bin.join("xdg-terminal-exec"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(select(None), Err(TerminalError::None)));
+
+        let install = |name: &str| {
+            let file = bin.join(name);
+            std::fs::write(&file, "").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        };
+        for name in ["kitty", "foot", "x-terminal-emulator", "xdg-terminal-exec"] {
+            if name == "foot" {
+                std::fs::remove_dir(bin.join("foot")).unwrap();
+            }
+            let expected = install(name);
+            let command = select(Some(OsStr::new("   "))).unwrap();
+            assert_eq!(command.get_program(), expected.as_os_str());
+            assert_eq!(command.get_current_dir(), Some(cwd.as_path()));
         }
+        let command = select(Some(OsStr::new("my-terminal --title 'two words'"))).unwrap();
+        assert_eq!(command.get_program(), "my-terminal");
+        assert!(command.get_args().eq(["--title", "two words"]));
+        assert_eq!(command.get_current_dir(), Some(cwd.as_path()));
+    }
+
+    #[test]
+    fn running_a_command_reports_invalid_input_or_spawn_errors() {
+        let tmp = tempfile::tempdir().unwrap();
         let error = run_in("", tmp.path()).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
         assert!(run_in("no-such-program-anywhere-xyz", tmp.path()).is_err());
@@ -1856,6 +2075,7 @@ mod cache_tests {
         for id in ["foo", "foo.desktop"] {
             let found = application(id, &data, "en").unwrap();
             assert_eq!(found.file, applications.join("foo.desktop"));
+            assert_eq!(found.id, "foo.desktop");
         }
         let dirs = Dirs {
             config: vec![],

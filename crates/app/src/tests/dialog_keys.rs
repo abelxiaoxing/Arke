@@ -151,7 +151,7 @@ mod shell {
     use arke_platform::linux::fsops::{Conflict, Decision};
 
     use super::*;
-    use crate::shell_prompts::{Answer, Prompt};
+    use crate::shell_prompts::{Answer, AppChoice, Prompt};
 
     fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
         let fs = FakeFs::new();
@@ -219,6 +219,21 @@ mod shell {
         );
     }
 
+    fn applications() -> Prompt {
+        let app = |name: &str, id: &str, program: &str, recommended, is_default| AppChoice {
+            name: name.into(), id: id.into(), program: program.into(), recommended, is_default,
+        };
+        Prompt::ChooseApp {
+            name: "README.md".into(),
+            kind: "text/markdown".into(),
+            apps: vec![
+                app("Decode", "decode.desktop", "decode", true, true),
+                app("Viewer", "viewer.desktop", "preview", true, false),
+                app("Visual Studio Code", "com.vendor.studio.desktop", "code", false, false),
+            ],
+        }
+    }
+
     #[gpui::test]
     fn cancel_discards_the_password_and_open_with_returns_the_chosen_app(cx: &mut TestAppContext) {
         let (ws, cx) = open(cx);
@@ -233,17 +248,47 @@ mod shell {
         cx.simulate_keystrokes("tab enter");
         release(cx, "enter");
         assert_eq!(password.try_recv(), Ok(Answer::Closed));
-        let chooser = ask(
-            &ws,
-            cx,
-            Prompt::ChooseApp {
-                name: "a.txt".into(),
-                apps: vec!["Viewer".into(), "Viewer".into()],
-                kind: "text/plain".into(),
-            },
-        );
+        let chooser = ask(&ws, cx, applications());
+        assert!(cx.debug_bounds("shell-prompt-default").is_some());
+        assert!(cx.debug_bounds("shell-prompt-app-0").is_some());
+        assert!(cx.debug_bounds("shell-prompt-app-1").is_some());
+        assert!(cx.debug_bounds("shell-prompt-app-2").is_none());
+        click_drawn(cx, "shell-prompt-expand");
+        assert!(cx.debug_bounds("shell-prompt-app-2").is_some());
+        click_drawn(cx, "shell-prompt-expand");
+        assert!(cx.debug_bounds("shell-prompt-app-2").is_none());
         click_drawn(cx, "shell-prompt-always");
         click_drawn(cx, "shell-prompt-app-1");
         assert_eq!(chooser.try_recv(), Ok(Answer::App(1, true)));
+    }
+
+    #[gpui::test]
+    fn open_with_searches_collapsed_apps_and_opens_best_hit_once(cx: &mut TestAppContext) {
+        let (ws, cx) = open(cx);
+        for query in ["CODE", "visual studio", "vendor.studio"] {
+            let chooser = ask(&ws, cx, applications());
+            // No click: the search field already owns the keyboard. An exact executable
+            // match must beat a substring of a recommended name (Decode).
+            cx.simulate_input(query);
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("shell-prompt-app-2").is_some());
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(chooser.try_recv(), Ok(Answer::App(2, false)));
+        }
+    }
+
+    #[gpui::test]
+    fn open_with_no_matches_does_not_open_an_app_and_escape_cancels(cx: &mut TestAppContext) {
+        let (ws, cx) = open(cx);
+        let chooser = ask(&ws, cx, applications());
+        cx.simulate_input("uninstalled editor");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(chooser.try_recv(), Err(flume::TryRecvError::Empty));
+        assert!(cx.debug_bounds("shell-prompt-browse").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(chooser.try_recv(), Ok(Answer::Closed));
     }
 }

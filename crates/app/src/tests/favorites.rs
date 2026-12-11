@@ -1059,13 +1059,17 @@ fn drawn_rows(keys: &[&str]) -> Vec<String> {
 }
 
 /// The folder actions after the favorites' rows, the same for every folder on this PC.
-const FOLDER_TAIL: [&str; 5] = [
-    "-",
-    "menu.open_terminal",
-    "menu.open_in_explorer",
-    "menu.copy_path",
-    "menu.properties",
-];
+const FOLDER_TAIL: &[&str] = if cfg!(windows) {
+    &[
+        "-",
+        "menu.open_terminal",
+        "menu.open_in_explorer",
+        "menu.copy_path",
+        "menu.properties",
+    ]
+} else {
+    &["-", "menu.open_terminal", "menu.copy_path", "menu.properties"]
+};
 
 /// A favorite has the same menu wherever it is, in the same order: a tile and a list row differ
 /// only in where "Move" sends it, Home words that row for its own page, a folder that is no

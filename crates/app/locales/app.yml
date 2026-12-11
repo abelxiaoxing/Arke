@@ -3628,6 +3628,14 @@ settings.takeover_linux_desc:
   es: "Hace de Arke el gestor de archivos predeterminado de esta cuenta, como lo haría la configuración del escritorio, para que las carpetas que abran otras apps se muestren en Arke. Desactívelo para deshacerlo"
   pt-BR: "Torna o Arke o gerenciador de arquivos padrão desta conta, como as configurações da área de trabalho fariam, para que pastas abertas por outros apps apareçam no Arke. Desative para desfazer"
   ja: "デスクトップの設定と同じ方法で、このアカウントの既定のファイル マネージャーを Arke にします。他のアプリが開くフォルダーも Arke で表示されます。オフにすると元に戻ります"
+settings.takeover_failed:
+  en: "Couldn't update Arke's default file manager: %{error}"
+  zh-TW: "無法更新 Arke 的預設檔案管理員：%{error}"
+  zh-CN: "无法更新 Arke 的默认文件管理器：%{error}"
+  de: "Arkes Standard-Dateimanager konnte nicht aktualisiert werden: %{error}"
+  es: "No se pudo actualizar el gestor de archivos predeterminado de Arke: %{error}"
+  pt-BR: "Não foi possível atualizar o gerenciador de arquivos padrão do Arke: %{error}"
+  ja: "Arke の既定のファイル マネージャーを更新できませんでした: %{error}"
 settings.single_window:
   en: "Single window"
   zh-TW: "單一視窗"
@@ -6364,6 +6372,14 @@ error.no_default_app:
   es: No hay ninguna aplicación predeterminada para este tipo de archivo
   pt-BR: Nenhum aplicativo está definido como padrão para este tipo de arquivo
   ja: この種類のファイルの既定のアプリケーションが設定されていません
+error.no_file_app:
+  en: "No installed application is available to open this file"
+  zh-TW: 沒有可用來開啟此檔案的已安裝應用程式
+  zh-CN: 没有可用于打开此文件的已安装应用
+  de: Keine installierte Anwendung kann diese Datei öffnen
+  es: Ninguna aplicación instalada puede abrir este archivo
+  pt-BR: Nenhum aplicativo instalado pode abrir este arquivo
+  ja: このファイルを開けるアプリケーションが見つかりません
 error.cant_open_with:
   en: "Couldn't open with %{app}: %{error}"
   zh-TW: 無法用 %{app} 開啟：%{error}
@@ -9937,6 +9953,70 @@ prompt.choose_app.body:
   es: "Elija una aplicación para %{name}."
   pt-BR: "Escolha um aplicativo para %{name}."
   ja: "%{name} を開くアプリケーションを選んでください。"
+prompt.choose_app.search:
+  en: Search applications
+  zh-TW: 搜尋應用程式
+  zh-CN: 搜索应用
+  de: Anwendungen suchen
+  es: Buscar aplicaciones
+  pt-BR: Buscar aplicativos
+  ja: アプリを検索
+prompt.choose_app.default:
+  en: Default
+  zh-TW: 預設
+  zh-CN: 默认
+  de: Standard
+  es: Predeterminada
+  pt-BR: Padrão
+  ja: 既定
+prompt.choose_app.expand:
+  en: Show other applications
+  zh-TW: 顯示其他應用程式
+  zh-CN: 显示其他应用
+  de: Weitere Anwendungen anzeigen
+  es: Mostrar otras aplicaciones
+  pt-BR: Mostrar outros aplicativos
+  ja: ほかのアプリを表示
+prompt.choose_app.collapse:
+  en: Hide other applications
+  zh-TW: 隱藏其他應用程式
+  zh-CN: 隐藏其他应用
+  de: Weitere Anwendungen ausblenden
+  es: Ocultar otras aplicaciones
+  pt-BR: Ocultar outros aplicativos
+  ja: ほかのアプリを隠す
+prompt.choose_app.invalid_executable:
+  en: Choose a local executable file.
+  zh-TW: 請選擇可執行的本機檔案。
+  zh-CN: 请选择本地可执行文件。
+  de: Bitte eine lokale ausführbare Datei auswählen.
+  es: Elija un archivo ejecutable local.
+  pt-BR: Escolha um arquivo executável local.
+  ja: ローカルの実行ファイルを選択してください。
+prompt.choose_app.picker_error:
+  en: "Could not select an executable: %{error}"
+  zh-TW: "無法選擇執行檔：%{error}"
+  zh-CN: "无法选择可执行文件：%{error}"
+  de: "Ausführbare Datei konnte nicht ausgewählt werden: %{error}"
+  es: "No se pudo seleccionar el ejecutable: %{error}"
+  pt-BR: "Não foi possível selecionar o executável: %{error}"
+  ja: "実行ファイルを選択できませんでした: %{error}"
+prompt.choose_app.browse:
+  en: Choose an executable (open once)…
+  zh-TW: 選擇執行檔（僅開啟一次）…
+  zh-CN: 选择可执行文件（仅打开一次）…
+  de: Ausführbare Datei wählen (einmal öffnen)…
+  es: Elegir un ejecutable (abrir una vez)…
+  pt-BR: Escolher um executável (abrir uma vez)…
+  ja: 実行ファイルを選択（今回のみ）…
+prompt.choose_app.no_results:
+  en: No matching applications
+  zh-TW: 沒有相符的應用程式
+  zh-CN: 没有匹配的应用
+  de: Keine passenden Anwendungen
+  es: No hay aplicaciones coincidentes
+  pt-BR: Nenhum aplicativo correspondente
+  ja: 一致するアプリはありません
 prompt.choose_app.always:
   en: "Always use this application for %{kind}"
   zh-TW: "一律用此應用程式開啟 %{kind}"
@@ -11556,6 +11636,7 @@ access.open_explorer:
   es: "W"
   pt-BR: "N"
   ja: "F"
+
 access.view:
   en: "V"
   zh-TW: "V"

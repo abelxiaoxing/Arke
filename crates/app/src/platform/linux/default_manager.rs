@@ -11,40 +11,77 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::settings::SettingsStore;
+
 const DESKTOP_ID: &str = "arke.desktop";
 const TYPES: [&str; 2] = ["inode/directory", "x-scheme-handler/file"];
 const MANAGED: &str = "[Desktop Entry]\nX-Arke-Managed=true\n";
 
+fn registration_effect(
+    current: bool,
+    wanted: bool,
+    result: Result<(), String>,
+) -> Option<(Option<String>, bool)> {
+    if current != wanted {
+        return None;
+    }
+    let error = result.err();
+    Some((error.clone(), wanted && error.is_some()))
+}
+
 /// Keeps the registration in step with the setting, now and as it changes.
 pub(crate) fn follow_registration(
-    store: &gpui::Entity<crate::settings::SettingsStore>,
+    store: &gpui::Entity<SettingsStore>,
     _resident: bool,
     cx: &mut gpui::App,
 ) {
-    // Tests run on the developer's own account, with settings fixtures that turn this on: the
-    // desktop's files are never touched from a test.
     #[cfg(not(test))]
     {
-        let (tx, rx) = flume::unbounded();
+        let (requests, rx) = flume::unbounded();
+        let (results_tx, results_rx) = flume::unbounded::<(bool, Result<(), String>)>();
+        let weak = store.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok((wanted, result)) = results_rx.recv_async().await {
+                let _ = weak.update(cx, |store, cx| {
+                    let Some((error, failed_to_enable)) = registration_effect(
+                        store.settings.open_folders_in_arke,
+                        wanted,
+                        result,
+                    ) else {
+                        return;
+                    };
+                    store.default_manager_error = error;
+                    if failed_to_enable {
+                        store.update(|settings| settings.open_folders_in_arke = false, cx);
+                    } else {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
         crate::platform::spawn_thread("default-manager", move || {
-            while let Ok(on) = rx.recv() {
-                if let Err(error) = set(rx.try_iter().last().unwrap_or(on)) {
-                    log::warn!("default file manager: {error}");
+            while let Ok(mut wanted) = rx.recv() {
+                while let Ok(newer) = rx.try_recv() {
+                    wanted = newer;
                 }
+                let result = set(wanted).map_err(|error| error.to_string());
+                let _ = results_tx.send((wanted, result));
             }
         });
-        let mut previous = false;
-        let mut follow = move |store: gpui::Entity<crate::settings::SettingsStore>,
-                               cx: &mut gpui::App| {
-            let store = store.read(cx);
+        let mut applied: Option<bool> = None;
+        let mut follow = move |store: &SettingsStore| {
+            if !store.loaded {
+                return;
+            }
             let wanted = store.settings.open_folders_in_arke;
-            if store.loaded && previous != wanted {
-                previous = wanted;
-                let _ = tx.send(wanted);
+            if applied.replace(wanted) != Some(wanted) {
+                let _ = requests.send(wanted);
             }
         };
-        follow(store.clone(), cx);
-        cx.observe(store, follow).detach();
+        follow(store.read(cx));
+        cx.observe(store, move |store, cx| follow(store.read(cx)))
+            .detach();
     }
     #[cfg(test)]
     let _ = (store, cx);
@@ -224,5 +261,22 @@ mod tests {
         assert!(!update_entry(&entry, true).unwrap());
         assert!(!update_entry(&entry, false).unwrap());
         assert_eq!(std::fs::read_to_string(entry).unwrap(), custom);
+    }
+
+    #[test]
+    fn stale_registration_result_is_ignored() {
+        assert_eq!(
+            registration_effect(true, false, Err("old".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn failed_enable_turns_the_setting_back_off() {
+        assert_eq!(
+            registration_effect(true, true, Err("permission denied".into())),
+            Some((Some("permission denied".into()), true))
+        );
+        assert_eq!(registration_effect(false, false, Ok(())), Some((None, false)));
     }
 }

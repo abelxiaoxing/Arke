@@ -97,6 +97,13 @@ fn more_options_appears_only_for_applicable_desktop_actions(cx: &mut TestAppCont
     right_click(&view, cx, None);
     let before = menu_labels(&view, cx).unwrap();
     assert!(!before.contains(&more));
+    assert_eq!(
+        before
+            .iter()
+            .any(|row| row == &*t!("menu.open_in_explorer")),
+        cfg!(windows),
+        "the background file-manager action is Windows-only"
+    );
     assert!(before.iter().any(|row| row == &*t!("menu.refresh")));
     assert!(before.last().is_none_or(|row| row != "—"));
     release.send(()).unwrap();

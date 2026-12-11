@@ -1393,6 +1393,11 @@ impl Workspace {
             buttons: Rc::clone(&page.dropdown_buttons),
         };
         let ui = &ui;
+        #[cfg(target_os = "linux")]
+        let default_manager_error = SettingsStore::global(cx)
+            .read(cx)
+            .default_manager_error
+            .clone();
         // Whether a tile group has the focus, and by keyboard (the picked tile shows the ring).
         let keys = |focus: &FocusHandle| {
             let focused = focus.is_focused(window);
@@ -1869,17 +1874,15 @@ impl Workspace {
                 ui,
             ),
         ));
-        // Linux: the default file manager is set the way the desktop's own settings do it
-        // (`mimeapps.list` and a `arke.desktop` of the user's), no resident process needed.
         #[cfg(target_os = "linux")]
-        startup.push(card(
-            Icon::Folder,
-            t!("settings.takeover"),
-            Some(t!("settings.takeover_linux_desc")),
-            switch("takeover", s.open_folders_in_arke, |st| {
-                st.open_folders_in_arke = !st.open_folders_in_arke;
-            }),
-        ));
+        {
+            // Linux: the default file manager is set the way the desktop's own settings do it
+            // (`mimeapps.list` and a `arke.desktop` of the user's), no resident process needed.
+            startup.push(linux_takeover_card(
+                s,
+                default_manager_error.as_deref(),
+            ));
+        }
         #[cfg(target_os = "linux")]
         startup.extend([
             card(
@@ -2570,6 +2573,31 @@ fn shortcut_description(cx: &gpui::App) -> Cow<'static, str> {
         Status::Refused => t!("settings.shortcut_refused"),
         Status::Unavailable => t!("settings.shortcut_unavailable"),
     }
+}
+#[cfg(target_os = "linux")]
+
+fn linux_takeover_card(s: &Settings, error: Option<&str>) -> AnyElement {
+    let control = div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(theme::s_8())
+        .child(switch("takeover", s.open_folders_in_arke, |st| {
+            st.open_folders_in_arke = !st.open_folders_in_arke;
+        }))
+        .when_some(error, |d, error| {
+            d.child(crate::components::error_line(
+                t!("settings.takeover_failed", error = error).into_owned(),
+            ))
+        })
+        .into_any_element();
+    wrapping_card(
+        "takeover",
+        Icon::Folder,
+        t!("settings.takeover"),
+        Some(t!("settings.takeover_linux_desc")),
+        control,
+    )
 }
 
 /// A settings row: icon, name (and short description), control on the right. Used inside [`group`].

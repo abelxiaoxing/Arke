@@ -1340,7 +1340,9 @@ pub(crate) struct SettingsStore {
     pub(crate) settings: Settings,
     /// The settings file has been read; defaults are used until then.
     pub(crate) loaded: bool,
-    /// Last folder before the previous exit (first recent entry at load time), for "Open at last location".
+    /// Linux: the last error while registering Arke as the default file manager; never saved.
+    #[cfg(target_os = "linux")]
+    pub(crate) default_manager_error: Option<String>,
     pub(crate) last_session_folder: Option<PathBuf>,
     /// There was no settings file at startup: Arke runs for the first time with this profile.
     pub(crate) first_run: bool,
@@ -1401,6 +1403,8 @@ impl SettingsStore {
         let store = cx.new(|cx| Self {
             settings: Settings::default(),
             loaded: false,
+            #[cfg(target_os = "linux")]
+            default_manager_error: None,
             last_session_folder: None,
             first_run: false,
             _quit: path

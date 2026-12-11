@@ -21,7 +21,9 @@ use arke_platform::linux::desktop::{self, Dirs, Target};
 use arke_platform::types::{ShellMenu, ShellMenuEntry};
 use rust_i18n::t;
 
+use crate::explorer::OpenWithApp;
 use crate::shell::ShellError;
+use crate::shell_prompts::AppChoice;
 
 /// Applications listed at most.
 const MOST_APPS: usize = 8;
@@ -271,7 +273,10 @@ fn empty(session: u64) -> ShellMenu {
 
 /// The file's MIME type as the desktop names it (a folder: `inode/directory`).
 pub(super) fn mime_of(path: &Path) -> String {
-    let dirs = Dirs::from_env();
+    mime_in(path, &Dirs::from_env())
+}
+
+fn mime_in(path: &Path, dirs: &Dirs) -> String {
     if path.is_dir() {
         "inode/directory".to_owned()
     } else {
@@ -287,7 +292,7 @@ pub(super) fn mime_of(path: &Path) -> String {
 /// The type's name for a sentence: what the desktop calls it, else the type itself.
 pub(super) fn kind_name(path: &Path) -> String {
     let dirs = Dirs::from_env();
-    let mime = mime_of(path);
+    let mime = mime_in(path, &dirs);
     desktop::type_name(
         &mime,
         &dirs.data,
@@ -299,35 +304,114 @@ pub(super) fn kind_name(path: &Path) -> String {
 /// The applications that open `path`, for the menu's "open with" rows: the desktop's, best first,
 /// each with the command line that opens the file. The `OpenWithApp`s carry the file in their
 /// arguments (the rows are made for one selection).
-pub(super) fn open_with(path: &Path) -> Vec<crate::explorer::OpenWithApp> {
+pub(super) fn open_with(path: &Path) -> Vec<OpenWithApp> {
     let dirs = Dirs::from_env();
     let locale = arke_platform::linux::locale::desktop_locale();
-    let is_dir = path.is_dir();
-    let name = path
-        .file_name()
-        .map_or_default(|n| n.to_string_lossy().into_owned());
-    let mime = if is_dir {
-        "inode/directory".to_owned()
-    } else {
-        desktop::mime_type_of(&name, &dirs.data)
-    };
-    desktop::applications_for(&mime, &dirs, &locale, MOST_APPS)
+    let target = [Target::File(path.to_owned())];
+    desktop::applications_for(&mime_in(path, &dirs), &dirs, &locale, MOST_APPS)
         .into_iter()
-        .filter_map(|app| {
-            let command = app.command(&[Target::File(path.to_path_buf())]).ok()?;
-            Some(crate::explorer::OpenWithApp {
-                name: app.name,
-                id: Some(app.id),
-                exe: PathBuf::from(command.get_program()),
-                args: command.get_args().map(std::ffi::OsString::from).collect(),
-            })
+        .filter_map(|app| open_row(app, &target))
+        .collect()
+}
+
+/// Rows for an explicit choice, where a user can pick an unassociated application too.
+pub(super) fn choose_with(path: &Path) -> Vec<(OpenWithApp, AppChoice)> {
+    let dirs = Dirs::from_env();
+    let locale = arke_platform::linux::locale::desktop_locale();
+    let target = [Target::File(path.to_owned())];
+    desktop::chooser_applications(&mime_in(path, &dirs), &dirs, &locale)
+        .into_iter()
+        .filter_map(|candidate| {
+            let row = open_row(candidate.app, &target)?;
+            let choice = AppChoice {
+                name: row.name.clone(),
+                id: row.id.clone()?,
+                program: row.exe.file_name()?.to_string_lossy().into_owned(),
+                recommended: candidate.recommended,
+                is_default: candidate.is_default,
+            };
+            Some((row, choice))
         })
         .collect()
+}
+
+fn open_row(app: desktop::Application, target: &[Target]) -> Option<OpenWithApp> {
+    let command = app.command(target).ok()?;
+    Some(OpenWithApp {
+        name: app.name,
+        id: Some(app.id),
+        exe: PathBuf::from(command.get_program()),
+        args: command.get_args().map(OsString::from).collect(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_explicit_chooser_offers_unassociated_file_commands() {
+        if !super::super::pipe::private_session(
+            module_path!(),
+            "only_the_explicit_chooser_offers_unassociated_file_commands",
+        ) {
+            return;
+        }
+        let profile = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap());
+        let apps = profile.join("applications");
+        std::fs::create_dir(&apps).unwrap();
+        std::fs::write(
+            apps.join("mimeapps.list"),
+            "[Removed Associations]\ntext/markdown=removed.desktop;\n\
+             [Default Applications]\ntext/markdown=reader;\n",
+        )
+        .unwrap();
+        for (id, body) in [
+            ("reader", "Exec=/bin/true %U"),
+            ("editor", "MimeType=application/x-editor-workspace;\nExec=/bin/true --view %F"),
+            ("editor-url", "NoDisplay=true\nMimeType=x-scheme-handler/editor;\nExec=/bin/true --open-url %U"),
+            ("scheme-only", "MimeType=x-scheme-handler/example;\nExec=/bin/true %U"),
+            ("removed", "Exec=/bin/true %f"),
+            ("no-file", "Exec=/bin/true"),
+            ("literal-code", "Exec=/bin/true --format=%%F"),
+            ("hidden", "NoDisplay=true\nExec=/bin/true %f"),
+            ("terminal", "Terminal=true\nExec=/bin/true %f"),
+            ("dbus-only", "DBusActivatable=true"),
+        ] {
+            std::fs::write(
+                apps.join(format!("{id}.desktop")),
+                format!("[Desktop Entry]\nType=Application\nName={id}\n{body}\n"),
+            )
+            .unwrap();
+        }
+        let path = profile.join("meeting notes.md");
+        let shortcuts: Vec<_> = open_with(&path).into_iter().map(|app| app.name).collect();
+        assert_eq!(shortcuts, ["reader"]);
+        let rows = choose_with(&path);
+        let [(reader, associated), (editor, other)] = rows.as_slice() else {
+            panic!("expected the associated reader followed by the installed editor");
+        };
+        assert_eq!(reader.id.as_deref(), Some("reader.desktop"));
+        assert_eq!(associated.id, "reader.desktop");
+        assert!(associated.is_default && associated.recommended);
+        assert_eq!(reader.args.len(), 1);
+        assert!(reader.args[0].to_string_lossy().ends_with("/meeting%20notes.md"));
+        assert_eq!(other.name, "editor");
+        assert_eq!(other.id, "editor.desktop");
+        assert_eq!(other.program, "true");
+        assert!(!other.is_default && !other.recommended);
+        let unknown = profile.join("unassociated.unknownext");
+        assert!(open_with(&unknown).is_empty());
+        let unassociated = choose_with(&unknown);
+        assert!(unassociated.iter().any(|(_, row)| row.id == "editor.desktop"));
+        assert!(unassociated.iter().all(|(_, row)| !row.is_default && !row.recommended));
+        assert_eq!(editor.name, "editor");
+        assert_eq!(editor.exe, Path::new("/bin/true"));
+        assert_eq!(
+            editor.args,
+            [std::ffi::OsString::from("--view"), path.into_os_string()]
+        );
+    }
 
     #[test]
     fn folder_launchers_stay_in_open_with_not_more_options() {
